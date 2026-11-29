@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = Field(default=15, alias="ACCESS_TOKEN_EXPIRE_MINUTES")
     refresh_token_expire_days: int = Field(default=7, alias="REFRESH_TOKEN_EXPIRE_DAYS")
     ai_server_url: str = Field(default="http://localhost:8001", alias="AI_SERVER_URL")
-    ai_server_model: str = Field(default="Qwen3.5-0.8B", alias="AI_SERVER_MODEL")
+    ai_server_model: str = Field(default="provider-managed", alias="AI_SERVER_MODEL")
     internal_api_token: str = Field(default="", alias="INTERNAL_API_TOKEN")
     brain_remote_provisioning_enabled: bool = Field(
         default=True, alias="BRAIN_REMOTE_PROVISIONING_ENABLED"

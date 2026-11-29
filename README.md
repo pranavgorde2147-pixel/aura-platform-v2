@@ -1,11 +1,12 @@
 # AURA Platform
 
 A two-service AI platform: a public backend with a persistent "Personal Brain"
-(Server 1), and an internal AURA Brain service (Server 2) that provides LLM
-inference and object storage.
+(Server 1), and an internal AURA Brain service (Server 2) that provides
+administrator-configured, provider-backed inference and object storage.
 
 This README is the single source of truth for connecting an app, deploying the
-services, and changing the brain model.
+services, and configuring the AI provider. Server 2 does not host local model
+weights and does not require a GPU.
 
 ---
 
@@ -33,28 +34,18 @@ bearer token; your app never talks to it directly.
 | Service | Directory | Port | Public? | Role |
 |---------|-----------|------|---------|------|
 | Server 1 | `server1/` | 8000 | Yes | Auth, users, Personal Brain, file API, app registry, health |
-| Server 2 | `server2/` | 8001 | No | LLM inference (`/v1/brain/infer`) + object storage (`/v1/objects`) |
+| Server 2 | `server2/` | 8001 | No | Gateway-backed inference (`/v1/brain/infer`) + object storage (`/v1/objects`) |
 
 ---
 
-## Download the complete project and bundled model
-
-The repository includes the Qwen3.5-0.8B Q4_K_M GGUF model through Git LFS.
-Install Git LFS before cloning so the model weights are downloaded, not just
-their small pointer file:
+## Download the complete project
 
 ```bash
-git lfs install
 git clone https://github.com/pranavgorde2147-pixel/aura-platform-v2.git
 cd aura-platform-v2
-git lfs pull
 ```
 
-The checkpoint is about 564 MiB. It is the actual Qwen3.5-0.8B-Base model
-weights, converted to Q4_K_M GGUF format. Keep it in `server2/`; the Docker
-Compose configurations mount that directory read-only at `/models`. The
-model's Apache-2.0 license is included in
-[`server2/QWEN3.5-MODEL-LICENSE.txt`](server2/QWEN3.5-MODEL-LICENSE.txt).
+No model checkpoint is bundled, mounted, copied, or loaded. Provider credentials are configured by an administrator after deployment; see `server2/README.md`.
 
 ---
 
@@ -73,14 +64,15 @@ curl http://localhost:8000/api/v1/health
 curl http://localhost:8001/health
 ```
 
-To run Server 2 on a GPU host instead, start it on its own and mount the GGUF
-model read-only:
+To run Server 2 on a separate host, start it on its own and configure the Gateway:
 
 ```bash
 cd server2
-cp .env.example .env            # set INTERNAL_API_TOKEN (must match Server 1)
-MODEL_HOST_PATH=/path/to/models docker compose up -d --build
+cp .env.example .env            # set INTERNAL_API_TOKEN, PROVIDER_ENCRYPTION_KEY and BRAIN_ADMIN_OWNER_IDS
+docker compose up -d --build
 ```
+
+Then add an encrypted provider credential and a per-app provider/model configuration through `/v1/admin/ai`. See `server2/README.md`.
 
 > The `aura-network` external network is created by either compose file; start
 > whichever service brings it up first.
@@ -103,8 +95,8 @@ are embedded; point `POSTGRES_URL` at any Postgres.
 | `GET /api/v1/health` | Server 1 unified status | Always 200 |
 | `GET /api/v1/health/live` | Liveness | `{"status":"alive"}` |
 | `GET /api/v1/ready` | Readiness | 503 unless DB+Redis+Qdrant reachable |
-| `GET /health` (S2) | Inference liveness | `provider: local\|gguf\|external` |
-| `GET /ready` (S2) | Model loaded? | 503 until loaded |
+| `GET /health` (S2) | Inference liveness | `provider: provider-managed\|simulated`; no model load |
+| `GET /ready` (S2) | Service readiness | 200 when the API is ready; no model load required |
 | `GET /v1/storage/health` · `/v1/storage/ready` (S2) | Storage liveness / readiness | `/ready` enforces DB + backend |
 
 Server 1 `/api/v1/health` shape:
@@ -117,7 +109,7 @@ Server 1 `/api/v1/health` shape:
     "database":       {"status": "connected"},
     "redis":          {"status": "connected"},
     "qdrant":         {"status": "connected"},
-    "ai_server":      {"status": "connected", "model": "Qwen3.5-0.8B"},
+    "ai_server":      {"status": "connected", "model": "provider-managed"},
     "storage_server": {"status": "connected", "backend": "local"}
   },
   "version": "1.0.0",
@@ -214,7 +206,7 @@ Supported ingestion slugs: `brain` (AURA Chat), `study`, `diary`, `meeting`,
   "source": "server2_brain",
   "context_used": true,
   "user_id": "<uuid>",
-  "model": "Qwen3.5-0.8B",
+  "model": "provider-managed",
   "latency_ms": 1240,
   "tokens_used": 42,
   "memories_used": [{"id": "...", "kind": "fact", "source": "user", "source_app": "diary", "content": "..."}],
@@ -293,15 +285,17 @@ Request:
 {
   "user_id": "<uuid>",
   "query": "…",
+  "source_app": "health",
   "context": {"user_level": "general", "relevant_context": {}, "safety_constraints": []},
   "request_id": "<uuid, optional>",
-  "model": "Qwen3.5-0.8B"
+  "model": "provider-managed"
 }
 ```
-Response: `{model, response, user_id, request_id, status, tokens_used, latency_ms}`.
-`model` must match Server 2's configured model (or its `EXTERNAL_MODEL` in
-external mode), otherwise **400**.
-Also: `GET /health`, `GET /ready`.
+`source_app` may also be supplied as `context.source_app`. Response includes
+`provider`, `model`, `response`, `runtime_isolation`, token usage, and latency.
+The model is selected by the administrator-configured Gateway app; an
+unconfigured app or exhausted usage limit produces an explicit error.
+Also: `GET /health`, `GET /ready`, and `/v1/admin/ai/*` for administration.
 
 ### Server 2 storage API (`/v1/objects`) — bearer `STORAGE_API_TOKEN`, `X-Aura-Owner-Id: <uuid>`
 | Method | Path | Notes |
@@ -355,7 +349,7 @@ default, or Postgres via `STORAGE_DATABASE_URL`).
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `15` | access token TTL |
 | `REFRESH_TOKEN_EXPIRE_DAYS` | `7` | refresh token TTL |
 | `AI_SERVER_URL` | `http://localhost:8001` | Server 2 base URL (use `http://aura-server2:8001` in Docker) |
-| `AI_SERVER_MODEL` | `Qwen3.5-0.8B` | model id sent to Server 2 |
+| `AI_SERVER_MODEL` | `provider-managed` | model id sent to Server 2 |
 | `INTERNAL_API_TOKEN` | – | shared with Server 2 |
 | `STORAGE_SERVER_URL` | `http://localhost:8001` | Server 2 storage base URL (use `http://aura-server2:8001` in Docker) |
 | `STORAGE_API_TOKEN` | – | shared with Server 2 storage (falls back to `INTERNAL_API_TOKEN`) |
@@ -370,21 +364,16 @@ default, or Postgres via `STORAGE_DATABASE_URL`).
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `INTERNAL_API_TOKEN` | – | **must match Server 1** |
-| `MODEL_NAME` | `Qwen3.5-0.8B` | model id (must match `AI_SERVER_MODEL`) |
-| `MODEL_PATH` | `/models/Qwen3.5-0.8B-Q4_K_M.gguf` | local checkpoint (GGUF or HF dir) |
-| `AURA_SKIP_MODEL_LOAD` | `false` | `1` = don't load local model (external/test mode) |
-| `EXTERNAL_AI_URL` | – | OpenAI-compatible base (Groq) |
-| `EXTERNAL_AI_KEY` | – | Groq key (or `GROQ_API_KEY`) |
-| `EXTERNAL_MODEL` | `llama-3.1-8b-instant` | external model id |
-| `MAX_NEW_TOKENS` / `TEMPERATURE` / `TOP_P` | `512`/`0.7`/`0.9` | generation params |
-| `GGUF_N_GPU_LAYERS` / `GGUF_N_CTX` | `-1`/`4096` | GGUF offload layers / context |
-| `REPEAT_PENALTY` / `MIN_P` | `1.2`/`0.05` | GGUF sampling (resolves echo loops) |
-| `LOAD_IN_4BIT` / `LOAD_IN_8BIT` | `0` | quantize the local model (small GPUs) |
-| `QUANTIZATION` | – | `4bit`/`8bit`/`none`; overrides the flags |
+| `STORAGE_API_TOKEN` | – | **must match Server 1's storage token** |
+| `BRAIN_RUNTIME_MODE` | `external` | `external` = Gateway; `simulated` = explicit offline tests |
+| `BRAIN_ADMIN_OWNER_IDS` | – | comma-separated Server 1 owner UUIDs allowed to administer the Gateway |
+| `PROVIDER_ENCRYPTION_KEY` | – | Fernet key used to encrypt provider credentials (**required**) |
+| `AURA_SKIP_MODEL_LOAD` | `1` | compatibility flag; no local model exists |
+| `MODEL_NAME` | `provider-managed` | display/default model id sent by Server 1 |
+| `MAX_NEW_TOKENS` / `TEMPERATURE` / `TOP_P` | `256`/`0.2`/`0.8` | generation params |
 | `STORAGE_BACKEND` | `local` | `local` or `s3` |
 | `STORAGE_DATA_DIR` / `STORAGE_LOCAL_ROOT` | `./data` / `./data/objects` | storage roots |
 | `STORAGE_DATABASE_URL` | SQLite under data dir | storage metadata DB (Postgres supported) |
-| `STORAGE_API_TOKEN` | – | **must match Server 1's `STORAGE_API_TOKEN`** |
 | `MAX_UPLOAD_SIZE_BYTES` / `ALLOWED_CONTENT_TYPES` | `52428800` / empty | upload limit and allow-list |
 | `S3_ENDPOINT_URL` / `S3_BUCKET` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` / `S3_REGION` / `S3_USE_SSL` | – | S3/MinIO/R2 settings |
 
@@ -491,73 +480,47 @@ datastores and URLs as dashboard secrets:
 
 Server 1's deploy command runs `alembic upgrade head` automatically.
 
-### C. Server 2 on a laptop GPU + cloud Server 1
+### C. Server 2 on a separate host + cloud Server 1
 ```bash
-# on the GPU laptop (GGUF Qwen3.5-0.8B runs on a 6 GB RTX 4050)
-pip install -r server2/requirements.txt -r server2/requirements-gguf.txt
-MODEL_PATH=/path/to/Qwen3.5-0.8B-Q4_K_M.gguf AURA_SKIP_MODEL_LOAD=0 \
-  python -m uvicorn app.main:app --host 127.0.0.1 --port 8001
-cloudflared tunnel --url http://127.0.0.1:8001     # public https URL, no port-forward needed
+cd server2
+pip install -r requirements.txt
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+cloudflared tunnel --url http://127.0.0.1:8001
 ```
 Point Server 1 at the tunnel: `AI_SERVER_URL=https://<tunnel>` and
-`STORAGE_SERVER_URL=https://<tunnel>`, then enable `AI_FALLBACK_ENABLED=true` so
-queries survive when the laptop sleeps. Keep the laptop awake (disable sleep,
-lid-close = do nothing) and autostart the tunnel + uvicorn on boot.
+`STORAGE_SERVER_URL=https://<tunnel>`. Configure provider credentials through
+`/v1/admin/ai` and keep `PROVIDER_ENCRYPTION_KEY` backed up securely. Enable
+`AI_FALLBACK_ENABLED=true` only if you separately configure Server 1's fallback provider.
 
 ---
 
-## 10. Changing the brain model
+## 10. Changing the AI provider or model
 
-Server 2 is the only place a model is defined. There are three ways to change it.
+Models are configured by administrators, not by users, and no local checkpoint exists.
 
-### Option 1 — swap the local checkpoint
-1. Download the new model (a HuggingFace `transformers` checkpoint with
-   `config.json` + safetensors) or a quantized `*.gguf` file.
-2. Point Server 2 at it:
-   ```env
-   MODEL_NAME=<new-model-id>
-   MODEL_PATH=/models/<new-model-dir-or-file.gguf>
-   AURA_SKIP_MODEL_LOAD=false
+1. Add an encrypted credential:
+
+   ```bash
+   curl -X POST http://localhost:8001/v1/admin/ai/credentials \
+     -H "Authorization: Bearer <INTERNAL_API_TOKEN>" \
+     -H "X-Aura-Owner-Id: <ADMIN_OWNER_UUID>" \
+     -H 'Content-Type: application/json' \
+     -d '{"provider":"groq","label":"primary","api_key":"< PROVIDER_KEY >"}'
    ```
-3. Update Server 1 so the ids match:
-   ```env
-   AI_SERVER_MODEL=<new-model-id>
+
+2. Configure an app to use that credential:
+
+   ```bash
+   curl -X PUT http://localhost:8001/v1/admin/ai/apps/health \
+     -H "Authorization: Bearer <INTERNAL_API_TOKEN>" \
+     -H "X-Aura-Owner-Id: <ADMIN_OWNER_UUID>" \
+     -H 'Content-Type: application/json' \
+     -d '{"provider":"groq","model":"< PROVIDER_MODEL_ID >","credential_id":"< CREDENTIAL_UUID >"}'
    ```
-4. Restart Server 2, then Server 1. Verify: `GET http://server2:8001/health`
-   shows `provider: local` (transformers) or `provider: gguf` (GGUF file).
 
-The model id in the `/v1/brain/infer` request must match exactly or Server 2
-returns **400**.
+3. Send `source_app: "health"` from Server 1. The Gateway selects the provider/model from that app's configuration.
 
-> GGUF: requires `llama-cpp-python>=0.3.36` (install `requirements-gguf.txt`).
-> The bundled Qwen3.5-0.8B Q4_K_M checkpoint uses the `qwen35` architecture,
-> which older llama-cpp-python builds cannot load. Tune with `GGUF_N_GPU_LAYERS`,
-> `GGUF_N_CTX`, `REPEAT_PENALTY` and `MIN_P`.
-
-### Option 2 — run a non-Qwen model via an external provider
-```env
-AURA_SKIP_MODEL_LOAD=1
-EXTERNAL_AI_URL=https://api.groq.com/openai/v1
-EXTERNAL_AI_KEY=<key>
-EXTERNAL_MODEL=<provider-model-id>
-```
-Server 1's `AI_SERVER_MODEL` may be either the local `MODEL_NAME` or
-`EXTERNAL_MODEL` in this mode.
-
-### Option 3 — small-VRAM GPU (4-bit)
-Install extras and quantize (fits a 4B model in ~3 GB VRAM):
-```bash
-pip install -r server2/requirements-4bit.txt   # bitsandbytes + accelerate
-```
-```env
-AURA_SKIP_MODEL_LOAD=false
-LOAD_IN_4BIT=1          # or QUANTIZATION=4bit|8bit|none
-```
-Quantization requires CUDA; on CPU the flag is ignored (full precision).
-
-> Compatibility: keep `MODEL_NAME`/`AI_SERVER_MODEL` and the prompt template in
-> `server2/app/main.py:_build_prompt` in mind. The service is model-agnostic as
-> long as the checkpoint loads with `AutoModelForCausalLM`/`AutoTokenizer`.
+Explicit fallbacks can be attached to an app configuration by `fallback_config_ids`. Without one, failures are reported; they are not silently routed to a different provider. See `server2/README.md` for the full admin API and environment setup.
 
 ---
 
@@ -568,13 +531,11 @@ Quantization requires CUDA; on CPU the flag is ignored (full precision).
 cd server1
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q tests
 
-# Server 2 (skip model load)
+# Server 2 (Gateway + storage; mocked providers, no model load)
 cd server2
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -q tests
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 AURA_SKIP_DOTENV=1 AURA_SKIP_MODEL_LOAD=1 .venv/bin/python -m pytest -q tests
 ```
-`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` avoids a broken system plugin (ROS). The real
-Qwen inference test only runs with `AURA_RUN_INTEGRATION=1` and the checkpoint
-present.
+`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` avoids a broken system plugin (ROS). Provider calls in tests are mocked; there is no local model integration test.
 
 ---
 
@@ -586,7 +547,7 @@ present.
 | `brain/query` → `source: server2_error` | Server 2 down or token mismatch; enable `AI_FALLBACK_ENABLED` |
 | Server 2 → 401 | `INTERNAL_API_TOKEN` differs between Server 1 and 2 |
 | Storage → 401/503 | `STORAGE_API_TOKEN` mismatch; Server 2 falls back to `INTERNAL_API_TOKEN` when unset, and returns 503 only if both are unset |
-| `brain/query` → 400 | `AI_SERVER_MODEL` ≠ Server 2's model id |
+| `brain/query` → 503 | No Gateway configuration for `source_app`, invalid credential, or usage limit reached |
 | File upload → 413 | Exceeds `MAX_UPLOAD_SIZE_BYTES` |
 | File upload → 415 | Content type not in `ALLOWED_CONTENT_TYPES` (Server 2 storage) |
 | Config crash on startup | `CORS_ALLOWED_ORIGINS` malformed (use comma or JSON array) |
@@ -605,10 +566,7 @@ present.
 ├── docs/
 │   └── AURA_APP_INVENTORY.md   # app catalog and connection permissions
 ├── server1/             # Server 1: FastAPI backend + brain + file API + app registry
-└── server2/             # Server 2: inference (GGUF/transformers/external) + storage
+└── server2/             # Server 2: Gateway-backed inference + Personal Brain + storage
 ```
 
-> Not-yet-verified in a Docker/GPU environment: `docker compose` orchestration
-> and 4B local inference (no Docker/GPU/4B checkpoint in the dev workspace). The
-> GGUF Qwen3.5-0.8B model *was* verified on CPU, and all logic is covered by
-> unit + live integration tests on real Postgres and the real storage engine.
+> Docker orchestration is not verified in this workspace because no Docker daemon is available. Model-free Server 2 tests, storage integration tests, and real Postgres-backed Server 1 tests are run with `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`.

@@ -470,9 +470,11 @@ record contents.
 ### Deployment and recovery
 
 1. Configure matching `INTERNAL_API_TOKEN` values for Server 1 and Server 2.
-   Set Server 1 `AI_SERVER_URL` and `AI_SERVER_MODEL` to the Server 2 origin and
-   the exact model name configured by Server 2 (`MODEL_NAME` or its documented
-   default). Set Server 2 `STORAGE_DATABASE_URL` to persistent storage.
+   Set Server 1 `AI_SERVER_URL` to the Server 2 origin and leave
+   `AI_SERVER_MODEL=provider-managed` unless the Server 2 runtime deliberately
+   reports another display name. Configure provider credentials through Server
+   2's Gateway admin API and set Server 2 `STORAGE_DATABASE_URL` to persistent
+   storage.
 2. Apply Server 1 migrations with `alembic upgrade head`, then deploy Server 2
    with the Brain registry code. Its storage startup creates the
    `managed_brains` table and reconciles runtime entries left behind by a

@@ -12,6 +12,7 @@ import asyncio
 import shutil
 import tempfile
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -19,6 +20,174 @@ from unittest.mock import AsyncMock
 import pytest
 
 pgserver = pytest.importorskip("pgserver")
+
+from app.infrastructure.brain_client import BrainServiceError  # noqa: E402
+
+
+class FakeBrainClient:
+    def __init__(self):
+        self.records_by_brain = {}
+
+    def _records(self, brain_id):
+        return self.records_by_brain.setdefault(str(brain_id), {})
+
+    @staticmethod
+    def _record_id(path):
+        return path.split("/", 1)[1]
+
+    @staticmethod
+    def _metadata(record):
+        return {
+            "record_id": record["record_id"],
+            "brain_id": record["brain_id"],
+            "record_type": record["record_type"],
+            "namespace": record["namespace"],
+            "category": record.get("category"),
+            "title": record.get("title"),
+            "content": record.get("content"),
+            "source_app": record.get("source_app"),
+            "source_reference": record.get("source_reference"),
+            "object_key": record.get("object_key"),
+            "metadata": record.get("metadata") or {},
+            "version": record["version"],
+            "created_at": record["created_at"],
+            "updated_at": record["updated_at"],
+        }
+
+    async def health_check(self):
+        return {"status": "ok"}
+
+    async def provision_brain(self, **kwargs):
+        return kwargs
+
+    async def analyze(self, *, content, **kwargs):
+        return {
+            "summary": str(content)[:120],
+            "analysis_mode": "test",
+            "confidence_kind": "synthesized",
+            "segments": [{"category": "note", "content": str(content)[:200]}],
+        }
+
+    async def infer(self, user_id, query, context=None, **kwargs):
+        records = (context or {}).get("authorized_records") or []
+        evidence = " ".join(str(item.get("content") or "")[:200] for item in records)
+        return {
+            "response": f"Answer: {query} {evidence}".strip(),
+            "source": "test-fake",
+            "model": "test-model",
+            "tokens_used": 1,
+        }
+
+    async def harness(self, user_id, query, context=None, **kwargs):
+        return {"supported": False}
+
+    async def vault_request(self, *, brain_id, method, path, **kwargs):
+        records = self._records(brain_id)
+        json_body = kwargs.get("json_body") or {}
+        params = kwargs.get("params") or {}
+
+        if method == "GET" and path == "status":
+            items = list(records.values())
+            object_refs = [
+                (item.get("metadata") or {}).get("object_reference")
+                for item in items
+                if (item.get("metadata") or {}).get("object_reference")
+            ]
+            return {
+                "brain": {"id": str(brain_id)},
+                "record_count": len(items),
+                "knowledge": {
+                    "node_count": len(
+                        [item for item in items if item["record_type"] != "conversation_turn"]
+                    )
+                },
+                "recent_timeline_count": len(items),
+                "memory": {
+                    "object_reference": object_refs[-1] if object_refs else None,
+                    "processing_status": "stored" if object_refs else None,
+                },
+            }
+
+        if method == "POST" and path == "records":
+            idempotency_key = json_body.get("idempotency_key")
+            if idempotency_key:
+                existing = next(
+                    (
+                        record
+                        for record in records.values()
+                        if record.get("idempotency_key") == idempotency_key
+                    ),
+                    None,
+                )
+                if existing is not None:
+                    return self._metadata(existing)
+            now = datetime.now(timezone.utc).isoformat()
+            record_id = str(uuid.uuid4())
+            record = {
+                "record_id": record_id,
+                "brain_id": str(brain_id),
+                "record_type": json_body["record_type"],
+                "namespace": json_body["namespace"],
+                "category": json_body.get("category"),
+                "title": json_body.get("title"),
+                "content": json_body.get("content"),
+                "source_app": json_body.get("source_app"),
+                "source_reference": json_body.get("source_reference"),
+                "object_key": json_body.get("object_key"),
+                "metadata": json_body.get("metadata") or {},
+                "idempotency_key": idempotency_key,
+                "version": 1,
+                "created_at": now,
+                "updated_at": now,
+            }
+            records[record_id] = record
+            return self._metadata(record)
+
+        if method == "POST" and path == "search":
+            namespaces = set(json_body.get("namespaces") or [])
+            results = [
+                self._metadata(record)
+                for record in records.values()
+                if not namespaces or record["namespace"] in namespaces
+            ]
+            return {"results": results}
+
+        if method == "GET" and path == "records":
+            items = []
+            for record in records.values():
+                if params.get("namespace") and record["namespace"] != params["namespace"]:
+                    continue
+                if params.get("record_type") and record["record_type"] != params["record_type"]:
+                    continue
+                if params.get("source_reference") and record["source_reference"] != params["source_reference"]:
+                    continue
+                if params.get("source_app") and record["source_app"] != params["source_app"]:
+                    continue
+                items.append(self._metadata(record))
+            offset = int(params.get("offset") or 0)
+            limit = int(params.get("limit") or len(items))
+            return {"items": items[offset : offset + limit], "total": len(items)}
+
+        if path.startswith("records/"):
+            record_id = self._record_id(path)
+            record = records.get(record_id)
+            if record is None:
+                raise BrainServiceError("not_found", "Brain record not found", 404)
+            if method == "GET":
+                return self._metadata(record)
+            if method == "PUT":
+                record["content"] = json_body.get("content", record["content"])
+                record["title"] = json_body.get("title", record["title"])
+                record["metadata"] = json_body.get("metadata", record["metadata"])
+                record["version"] = int(record["version"]) + 1
+                record["updated_at"] = datetime.now(timezone.utc).isoformat()
+                return self._metadata(record)
+            if method == "DELETE":
+                del records[record_id]
+                return {"deleted": True}
+
+        raise AssertionError(f"Unexpected vault request: {method} {path}")
+
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -63,23 +232,60 @@ def client(database):
 
     asyncio.run(_create_tables())
 
-    with TestClient(app) as test_client:
-        yield test_client
+    from app.api.v1 import apps as apps_module
+    from app.api.v1 import brain as brain_module
+    from app.api.v1 import files as files_module
+    from app.api.v1 import identity as identity_module
+    from app.api.v1 import vault as vault_module
 
-    asyncio.run(engine.dispose())
-    os.environ.pop("POSTGRES_URL", None)
-    os.environ.pop("BRAIN_REMOTE_PROVISIONING_ENABLED", None)
-    os.environ.pop("MEMORY_VECTOR_SEARCH_ENABLED", None)
-    get_settings.cache_clear()
-    get_memory_indexer.cache_clear()
+    fake_brain = FakeBrainClient()
+    modules = (apps_module, brain_module, files_module, identity_module, vault_module)
+    originals = [(module, module.get_brain_client) for module in modules]
+    for module in modules:
+        module.get_brain_client = lambda fake=fake_brain: fake
+
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        for module, original in originals:
+            module.get_brain_client = original
+        asyncio.run(engine.dispose())
+        os.environ.pop("POSTGRES_URL", None)
+        os.environ.pop("BRAIN_REMOTE_PROVISIONING_ENABLED", None)
+        os.environ.pop("MEMORY_VECTOR_SEARCH_ENABLED", None)
+        get_settings.cache_clear()
+        get_memory_indexer.cache_clear()
 
 
-def _register(client: TestClient, email: str) -> None:
+def _mark_brain_ready(email: str) -> None:
+    import os
+
+    import psycopg
+
+    dsn = os.environ["POSTGRES_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(
+            """
+            UPDATE personal_ai_brains
+            SET provisioning_status = 'ready'
+            WHERE ai_identity_id IN (
+                SELECT id FROM ai_identities
+                WHERE user_id = (SELECT id FROM users WHERE email = %s)
+            )
+            """,
+            (email,),
+        )
+
+
+def _register(client: TestClient, email: str, *, ready: bool = True) -> None:
     response = client.post(
         "/api/v1/users",
         json={"email": email, "password": "password123", "full_name": "Integration User"},
     )
     assert response.status_code == 201, response.text
+    if ready:
+        _mark_brain_ready(email)
 
 
 def _login(client: TestClient, email: str) -> dict:
@@ -158,7 +364,7 @@ def test_owner_can_reconcile_existing_brain_without_replacing_identity(
     from app.api.v1 import users as users_module
 
     email = f"reconcile-{uuid.uuid4().hex[:8]}@example.com"
-    _register(client, email)
+    _register(client, email, ready=False)
     tokens = _login(client, email)
     headers = {"Authorization": f"Bearer {tokens['access_token']}"}
     before = client.get("/api/v1/brain/me", headers=headers)
@@ -605,7 +811,7 @@ def test_brain_ingest_without_object_leaves_vault_untouched(client):
         json={"content": "A plain text note", "content_type": "text"},
     )
     assert ingest.status_code == 200, ingest.text
-    assert ingest.json()["vault_entry_id"] is None
+    assert ingest.json()["vault_entry_id"]
 
     context = client.get("/api/v1/brain/context", headers=headers).json()
     assert context["memory"]["object_reference"] is None
@@ -677,7 +883,7 @@ def test_aura_core_brain_query_requires_its_own_connection_and_brain_read(client
         "/api/v1/apps/me",
         json={
             "module_slug": "aura-core",
-            "permissions": [{"scope": "memory", "action": "write"}],
+            "permissions": [{"scope": "notifications", "action": "write"}],
         },
         headers=headers,
     )
@@ -724,8 +930,7 @@ def test_aura_core_brain_query_requires_its_own_connection_and_brain_read(client
             "is_active": False,
             "permissions": [
                 {"scope": "identity", "action": "read"},
-                {"scope": "brain", "action": "read"},
-                {"scope": "memory", "action": "write"},
+                {"scope": "notifications", "action": "write"},
             ],
         },
         headers=headers,
@@ -1258,20 +1463,20 @@ def test_diary_ingestion_reports_canonical_record_persistence_failure(client, mo
     )
     assert connected.status_code == 201, connected.text
 
-    async def fail_record_write(*args, **kwargs):
-        raise RuntimeError("simulated database failure")
+    from app.api.v1 import apps as apps_module
 
-    monkeypatch.setattr(
-        "app.services.personal_brain.PersonalBrainService._store_application_record",
-        fail_record_write,
-    )
+    class FailingBrainClient:
+        async def vault_request(self, *args, **kwargs):
+            raise BrainServiceError("storage_failure", "simulated failure", 503)
+
+    monkeypatch.setattr(apps_module, "get_brain_client", lambda: FailingBrainClient())
     response = client.post(
         "/api/v1/apps/diary/ingest",
         json={"entry": "My pet name is Sai."},
         headers=headers,
     )
     assert response.status_code == 503, response.text
-    assert response.json()["detail"] == "The application record could not be durably stored"
+    assert response.json()["detail"] == "Personal Brain storage is unavailable; retry synchronization."
 
 
 @pytest.mark.integration
@@ -1284,6 +1489,7 @@ def test_shared_record_api_enforces_source_permissions_and_links_without_copying
     headers_b = {"Authorization": f"Bearer {_login(client, email_b)['access_token']}"}
 
     diary_permissions = [
+        {"scope": "brain", "action": "read"},
         {"scope": "memory", "action": "write"},
         {"scope": "diary", "action": "write"},
         {"scope": "diary", "action": "read"},
@@ -1330,68 +1536,34 @@ def test_shared_record_api_enforces_source_permissions_and_links_without_copying
     record_id = saved.json()["record_id"]
 
     listing = client.get(
-        "/api/v1/records",
+        "/api/v1/brain/vault/records",
         params={"client_app": "aura-core", "source_app": "diary"},
         headers=headers_a,
     )
     assert listing.status_code == 200, listing.text
-    assert len(listing.json()) == 1
-    assert listing.json()[0]["id"] == record_id
-    assert listing.json()[0]["content"] is None
-    assert listing.json()[0]["source_app"] == "diary"
+    items = listing.json()["items"]
+    assert len(items) == 1
+    assert items[0]["record_id"] == record_id
+    assert items[0]["source_app"] == "diary"
 
-    search = client.get(
-        "/api/v1/records/search",
-        params={"client_app": "aura-core", "q": "database normalization", "source_app": "diary"},
+    search = client.post(
+        "/api/v1/brain/vault/search",
+        json={"source_app": "diary", "query": "database normalization"},
         headers=headers_a,
     )
     assert search.status_code == 200, search.text
-    assert search.json()[0]["id"] == record_id
+    assert search.json()["results"][0]["record_id"] == record_id
 
     detail = client.get(
-        f"/api/v1/records/{record_id}",
-        params={"client_app": "aura-core"},
+        f"/api/v1/brain/vault/records/{record_id}",
+        params={"client_app": "aura-core", "source_app": "diary"},
         headers=headers_a,
     )
     assert detail.status_code == 200, detail.text
     assert "Professor explained" in detail.json()["content"]
 
-    linked = client.put(
-        f"/api/v1/records/{record_id}/links",
-        params={"client_app": "aura-core"},
-        json={"target_app": "study", "relationship": "study_reference"},
-        headers=headers_a,
-    )
-    assert linked.status_code == 200, linked.text
-    duplicate_link = client.put(
-        f"/api/v1/records/{record_id}/links",
-        params={"client_app": "aura-core"},
-        json={"target_app": "study", "relationship": "study_reference"},
-        headers=headers_a,
-    )
-    assert duplicate_link.status_code == 200, duplicate_link.text
-    assert duplicate_link.json()["id"] == linked.json()["id"]
-
-    study_view = client.get(
-        "/api/v1/records",
-        params={"client_app": "study", "destination_app": "study"},
-        headers=headers_a,
-    )
-    assert study_view.status_code == 200, study_view.text
-    assert len(study_view.json()) == 1
-    assert study_view.json()[0]["id"] == record_id
-    assert study_view.json()[0]["source_app"] == "diary"
-
-    related = client.get(
-        f"/api/v1/records/{record_id}/related",
-        params={"client_app": "study"},
-        headers=headers_a,
-    )
-    assert related.status_code == 200, related.text
-    assert related.json()[0]["target_app"] == "study"
-
     unauthorized_source = client.get(
-        "/api/v1/records",
+        "/api/v1/brain/vault/records",
         params={"client_app": "aura-core", "source_app": "diary"},
         headers=headers_b,
     )
@@ -1404,11 +1576,11 @@ def test_shared_record_api_enforces_source_permissions_and_links_without_copying
     )
     assert diary_inactive.status_code == 200, diary_inactive.text
     unavailable_record = client.get(
-        f"/api/v1/records/{record_id}",
-        params={"client_app": "aura-core"},
+        f"/api/v1/brain/vault/records/{record_id}",
+        params={"client_app": "aura-core", "source_app": "diary"},
         headers=headers_a,
     )
-    assert unavailable_record.status_code == 404
+    assert unavailable_record.status_code == 403
     diary_active = client.patch(
         f"/api/v1/apps/me/{connection_ids['diary']}",
         json={"is_active": True},
@@ -1417,21 +1589,21 @@ def test_shared_record_api_enforces_source_permissions_and_links_without_copying
     assert diary_active.status_code == 200, diary_active.text
 
     foreign = client.get(
-        f"/api/v1/records/{record_id}",
-        params={"client_app": "aura-core"},
+        f"/api/v1/brain/vault/records/{record_id}",
+        params={"client_app": "aura-core", "source_app": "diary"},
         headers=headers_b,
     )
-    assert foreign.status_code == 404
+    assert foreign.status_code == 403
 
     deleted = client.delete(
-        f"/api/v1/records/{record_id}",
-        params={"client_app": "diary"},
+        f"/api/v1/brain/vault/records/{record_id}",
+        params={"client_app": "diary", "source_app": "diary", "confirm": "true"},
         headers=headers_a,
     )
     assert deleted.status_code == 204, deleted.text
     after_delete = client.get(
-        f"/api/v1/records/{record_id}",
-        params={"client_app": "aura-core"},
+        f"/api/v1/brain/vault/records/{record_id}",
+        params={"client_app": "aura-core", "source_app": "diary"},
         headers=headers_a,
     )
     assert after_delete.status_code == 404
@@ -1469,7 +1641,7 @@ def _fake_analysis_envelope(category: str, record_type: str, text: str, confiden
 
 
 @pytest.mark.integration
-def test_brain_process_routes_to_an_authorized_destination(client, monkeypatch, database):
+def test_brain_process_routes_to_an_authorized_destination(client, monkeypatch):
     email = f"process-{uuid.uuid4().hex[:8]}@example.com"
     _register(client, email)
     headers = {"Authorization": f"Bearer {_login(client, email)['access_token']}"}
@@ -1480,9 +1652,10 @@ def test_brain_process_routes_to_an_authorized_destination(client, monkeypatch, 
     envelope = _fake_analysis_envelope(
         "lecture", "lecture_note", "Lecture on normalisation", 0.93
     )
-    fake_client = SimpleNamespace(analyze=AsyncMock(return_value=envelope))
+    fake_client = FakeBrainClient()
+    fake_client.analyze = AsyncMock(return_value=envelope)
     monkeypatch.setattr(
-        "app.services.content_analysis.get_brain_client", lambda: fake_client
+        "app.api.v1.processing.get_brain_client", lambda: fake_client
     )
 
     response = client.post(
@@ -1507,16 +1680,14 @@ def test_brain_process_routes_to_an_authorized_destination(client, monkeypatch, 
     assert body["delivery"][0]["status"] == "delivered"
     assert body["record_references"]
 
-    # The full content is stored as an application record, not as a memory.
-    import psycopg
-
-    with psycopg.connect(database) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT count(*) FROM app_records WHERE destination_app = 'study'"
-            )
-            stored = cursor.fetchone()[0]
-    assert stored >= 1
+    # The full content is stored in the user's Brain vault, not as a memory.
+    stored = [
+        record
+        for records in fake_client.records_by_brain.values()
+        for record in records.values()
+        if record["namespace"] == "apps/study"
+    ]
+    assert len(stored) >= 1
 
 
 @pytest.mark.integration
@@ -1527,9 +1698,10 @@ def test_brain_process_is_idempotent_per_user(client, monkeypatch):
     client.post("/api/v1/apps/me", json={"module_slug": "study"}, headers=headers)
 
     envelope = _fake_analysis_envelope("lecture", "lecture_note", "Lecture", 0.9)
-    fake_client = SimpleNamespace(analyze=AsyncMock(return_value=envelope))
+    fake_client = FakeBrainClient()
+    fake_client.analyze = AsyncMock(return_value=envelope)
     monkeypatch.setattr(
-        "app.services.content_analysis.get_brain_client", lambda: fake_client
+        "app.api.v1.processing.get_brain_client", lambda: fake_client
     )
 
     payload = {
@@ -1559,9 +1731,10 @@ def test_brain_process_rejects_an_unconnected_source_app(client, monkeypatch):
     headers = {"Authorization": f"Bearer {_login(client, email)['access_token']}"}
 
     envelope = _fake_analysis_envelope("lecture", "lecture_note", "Lecture", 0.9)
-    fake_client = SimpleNamespace(analyze=AsyncMock(return_value=envelope))
+    fake_client = FakeBrainClient()
+    fake_client.analyze = AsyncMock(return_value=envelope)
     monkeypatch.setattr(
-        "app.services.content_analysis.get_brain_client", lambda: fake_client
+        "app.api.v1.processing.get_brain_client", lambda: fake_client
     )
 
     response = client.post(
@@ -1573,16 +1746,17 @@ def test_brain_process_rejects_an_unconnected_source_app(client, monkeypatch):
 
 
 @pytest.mark.integration
-def test_brain_process_parks_low_confidence_items_for_review(client, monkeypatch):
+def test_brain_process_reports_low_confidence_without_cross_app_review(client, monkeypatch):
     email = f"review-{uuid.uuid4().hex[:8]}@example.com"
     _register(client, email)
     headers = {"Authorization": f"Bearer {_login(client, email)['access_token']}"}
     client.post("/api/v1/apps/me", json={"module_slug": "study"}, headers=headers)
 
     envelope = _fake_analysis_envelope("lecture", "lecture_note", "maybe a lecture", 0.55)
-    fake_client = SimpleNamespace(analyze=AsyncMock(return_value=envelope))
+    fake_client = FakeBrainClient()
+    fake_client.analyze = AsyncMock(return_value=envelope)
     monkeypatch.setattr(
-        "app.services.content_analysis.get_brain_client", lambda: fake_client
+        "app.api.v1.processing.get_brain_client", lambda: fake_client
     )
 
     response = client.post(
@@ -1592,14 +1766,14 @@ def test_brain_process_parks_low_confidence_items_for_review(client, monkeypatch
     )
     assert response.status_code == 201, response.text
     body = response.json()
-    assert body["status"] == "awaiting_review"
-    assert body["review_required"] is True
-    assert body["items"][0]["requires_review"] is True
+    assert body["status"] == "delivered"
+    assert body["review_required"] is False
+    assert body["items"][0]["confidence"] == 0.55
+    assert body["items"][0]["status"] == "delivered"
 
-    confirmed = client.post(
+    legacy_confirm = client.post(
         f"/api/v1/brain/process/{body['processing_id']}/confirm",
         json={"items": [{"index": 0}]},
         headers=headers,
     )
-    assert confirmed.status_code == 200, confirmed.text
-    assert confirmed.json()["status"] == "delivered"
+    assert legacy_confirm.status_code == 410

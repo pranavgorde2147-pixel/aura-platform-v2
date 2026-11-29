@@ -22,6 +22,15 @@ def make_user() -> SimpleNamespace:
     return SimpleNamespace(id=uuid.uuid4(), email="owner@example.com", is_active=True)
 
 
+class FakeBrainClient:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict]] = []
+
+    async def vault_request(self, *, user_id, brain_id, method, path, **kwargs):
+        self.calls.append((method, path, kwargs))
+        return {"record_id": str(uuid.uuid4())}
+
+
 class FakeStorage:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict]] = []
@@ -82,9 +91,23 @@ def build_client(user: SimpleNamespace | None = None) -> TestClient:
     return TestClient(app)
 
 
-def patch_storage(monkeypatch, storage: FakeStorage) -> None:
+def patch_storage(monkeypatch, storage: FakeStorage) -> FakeBrainClient:
+    brain = FakeBrainClient()
+    identity_id = uuid.uuid4()
+    brain_id = uuid.uuid4()
+
+    async def _get_brain(self, ai_identity_id):
+        return SimpleNamespace(id=brain_id, provisioning_status="ready")
+
+    async def _has_permission(self, *args, **kwargs):
+        return True
+
     monkeypatch.setattr(files, "get_storage_client", lambda: storage)
-    monkeypatch.setattr(files, "_resolve_ai_identity_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(files, "get_brain_client", lambda: brain)
+    monkeypatch.setattr(files, "_resolve_ai_identity_id", AsyncMock(return_value=identity_id))
+    monkeypatch.setattr(files.PersonalAIBrainRepository, "get_by_ai_identity_id", _get_brain)
+    monkeypatch.setattr(files.AppConnectionService, "has_active_permission", _has_permission)
+    return brain
 
 
 def test_upload_delegates_with_authenticated_owner(monkeypatch):
@@ -174,7 +197,9 @@ def test_delete_returns_404_when_missing(monkeypatch):
     storage.delete_result = False
     patch_storage(monkeypatch, storage)
 
-    response = build_client(make_user()).delete(f"/api/v1/files/{uuid.uuid4()}")
+    response = build_client(make_user()).delete(
+        f"/api/v1/files/{uuid.uuid4()}", params={"confirm": "true"}
+    )
 
     assert response.status_code == 404
 

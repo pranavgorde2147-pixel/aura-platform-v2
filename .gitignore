@@ -41,3 +41,4 @@ server2/data/
 # Server 2 private per-Brain vaults and operator backups
 server2/brain_vaults/
 server2/brain_vault_backups/
+/server2/

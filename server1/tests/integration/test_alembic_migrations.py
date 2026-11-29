@@ -184,7 +184,7 @@ def test_health_detects_unmigrated_database(fresh_database):
 
 
 @pytest.mark.integration
-def test_migrated_schema_provisions_identity_brain_and_memory_isolation(fresh_database):
+def test_migrated_schema_provisions_identity_brain_and_memory_isolation(fresh_database, monkeypatch):
     """The migrated schema must support the full first-user journey plus isolation.
 
     Registration must create exactly one default identity and one Personal Brain
@@ -193,6 +193,69 @@ def test_migrated_schema_provisions_identity_brain_and_memory_isolation(fresh_da
     """
     _migrate(fresh_database)
     _use_database(fresh_database)
+
+    from datetime import datetime, timezone
+
+    from app.api.v1 import brain as brain_module
+    from app.infrastructure.brain_client import BrainServiceError
+
+    class FakeBrainClient:
+        def __init__(self):
+            self.records = {}
+
+        def _not_found(self):
+            return BrainServiceError("not_found", "Brain record not found", 404)
+
+        async def vault_request(self, *, brain_id, method, path, **kwargs):
+            if method == "GET" and path == "status":
+                return {"brain": {"id": str(brain_id)}}
+
+            records = self.records.setdefault(str(brain_id), {})
+            if method == "POST" and path == "records":
+                body = kwargs["json_body"]
+                record_id = str(uuid.uuid4())
+                records[record_id] = {
+                    "record_id": record_id,
+                    "record_type": body["record_type"],
+                    "namespace": body["namespace"],
+                    "content": body.get("content"),
+                    "source_app": body.get("source_app"),
+                    "metadata": body.get("metadata") or {},
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "version": 1,
+                }
+                return records[record_id]
+
+            if method == "GET" and path == "records":
+                params = kwargs.get("params") or {}
+                items = [
+                    record
+                    for record in records.values()
+                    if (not params.get("namespace") or record["namespace"] == params["namespace"])
+                    and (
+                        not params.get("record_type")
+                        or record["record_type"] == params["record_type"]
+                    )
+                ]
+                return {"items": items}
+
+            if method == "GET" and path.startswith("records/"):
+                record = records.get(path.split("/", 1)[1])
+                if record is None:
+                    raise self._not_found()
+                return record
+
+            if method == "DELETE" and path.startswith("records/"):
+                record_id = path.split("/", 1)[1]
+                if record_id not in records:
+                    raise self._not_found()
+                del records[record_id]
+                return {"deleted": True}
+
+            raise AssertionError(f"Unexpected vault request: {method} {path}")
+
+    fake_brain = FakeBrainClient()
+    monkeypatch.setattr(brain_module, "get_brain_client", lambda: fake_brain)
 
     email_a = f"iso-a-{uuid.uuid4().hex[:8]}@example.com"
     email_b = f"iso-b-{uuid.uuid4().hex[:8]}@example.com"
@@ -224,6 +287,16 @@ def test_migrated_schema_provisions_identity_brain_and_memory_isolation(fresh_da
         assert brain_a.json()["ai_identity_id"] != brain_b.json()["ai_identity_id"]
         assert brain_a.json()["provisioning_status"] == "pending"
 
+        import psycopg
+
+        with psycopg.connect(fresh_database, autocommit=True) as conn:
+            conn.execute(
+                """
+                UPDATE personal_ai_brains
+                SET provisioning_status = 'ready'
+                """
+            )
+
         # The Personal Brain binding exists for the authenticated user.
         context = client.get("/api/v1/brain/context", headers=headers_a)
         assert context.status_code == 200, context.text
@@ -241,7 +314,11 @@ def test_migrated_schema_provisions_identity_brain_and_memory_isolation(fresh_da
         assert client.get("/api/v1/brain/memory", headers=headers_b).json() == []
         assert client.get(f"/api/v1/brain/memory/{memory_id}", headers=headers_b).status_code == 404
         assert (
-            client.delete(f"/api/v1/brain/memory/{memory_id}", headers=headers_b).status_code
+            client.delete(
+                f"/api/v1/brain/memory/{memory_id}",
+                headers=headers_b,
+                params={"confirm": "true"},
+            ).status_code
             == 404
         )
 

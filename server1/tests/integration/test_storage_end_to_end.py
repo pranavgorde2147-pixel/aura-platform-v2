@@ -52,6 +52,9 @@ def storage_server(tmp_path_factory):
         "STORAGE_DATA_DIR": str(data_dir),
         "STORAGE_LOCAL_ROOT": str(data_dir / "objects"),
         "STORAGE_DATABASE_URL": f"sqlite+aiosqlite:///{data_dir / 'storage.db'}",
+        "BRAIN_RESOURCE_ROOT": str(data_dir / "brains"),
+        "AURA_SKIP_MODEL_LOAD": "1",
+        "BRAIN_RUNTIME_MODE": "simulated",
         "PORT": str(port),
     }
     process = subprocess.Popen(
@@ -93,6 +96,25 @@ def _client(base_url: str) -> StorageClient:
     return client
 
 
+def _provision_brain(base_url: str, owner_id: str) -> str:
+    brain_id = str(uuid.uuid4())
+    response = httpx.post(
+        f"{base_url}/v1/brains/provision",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        json={
+            "brain_id": brain_id,
+            "owner_id": owner_id,
+            "ai_identity_id": str(uuid.uuid4()),
+            "model_id": "provider-managed",
+            "resource_manifest_version": 1,
+            "max_concurrent_requests": 1,
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["provisioning_status"] == "ready"
+    return brain_id
+
+
 @pytest.mark.integration
 def test_health_check_reports_ready(storage_server):
     import asyncio
@@ -112,6 +134,7 @@ def test_upload_list_download_delete_roundtrip(storage_server):
     async def _run():
         client = _client(storage_server)
         owner = str(uuid.uuid4())
+        _provision_brain(storage_server, owner)
 
         record = await client.upload(
             owner_id=owner,
@@ -149,6 +172,8 @@ def test_cross_user_isolation(storage_server):
         client = _client(storage_server)
         owner_a = str(uuid.uuid4())
         owner_b = str(uuid.uuid4())
+        _provision_brain(storage_server, owner_a)
+        _provision_brain(storage_server, owner_b)
 
         record = await client.upload(
             owner_id=owner_a,
