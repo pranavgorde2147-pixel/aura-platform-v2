@@ -474,13 +474,42 @@ async function loadApps() {
 
 async function loadAppRecords() {
   const data = await api('/api/apps/records');
-  $('app-records-list').innerHTML = (data.records || []).map((r) => `
+  const records = data.records || [];
+  const notifs = records.filter((r) => r.app_id === 'aura_notifications');
+  $('notification-hub-list').innerHTML = notifs.map((r) => `
+    <div class="record-item">
+      <div class="record-head"><strong>${escapeHtml(r.title)}</strong><span class="pill">ALERT</span></div>
+      <div class="muted">${escapeHtml(r.payload_json)}</div>
+    </div>
+  `).join('') || '<div class="muted">No automated alerts yet.</div>';
+
+  $('app-records-list').innerHTML = records.map((r) => `
     <div class="record-item">
       <div class="record-head"><strong>${escapeHtml(r.title)}</strong><span class="pill subtle">${escapeHtml(r.app_id)}</span></div>
       <div class="muted">${escapeHtml(r.payload_json)}</div>
     </div>
   `).join('') || '<div class="muted">No app records yet.</div>';
 }
+
+$('btn-ingest-send').onclick = async () => {
+  const text = $('ingest-text').value.trim();
+  if (!text) return;
+  $('ingest-result').textContent = 'Extracting events, tasks, and alerts via AI...';
+  try {
+    const res = await api('/api/apps/ingest', {
+      method: 'POST',
+      body: JSON.stringify({ source_app: 'aura_diary', content: text }),
+    });
+    const tools = (res.tool_executions || []).map((t) => t.tool).join(', ');
+    $('ingest-result').textContent = `${res.summary || 'Extracted!'} [Tools: ${tools}]`;
+    $('ingest-text').value = '';
+    toast('Auto-extracted to Memories, Tasks, Calendar & Notification Hub!');
+    await loadAppRecords();
+  } catch (err) {
+    $('ingest-result').textContent = `Error: ${err.message}`;
+    toast(err.message, true);
+  }
+};
 
 // Database Inspector (DBMS Demonstration Mode)
 $('btn-refresh-inspector').onclick = loadInspector;

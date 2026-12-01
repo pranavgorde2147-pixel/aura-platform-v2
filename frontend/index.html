@@ -235,6 +235,8 @@
                   <option value="aura_finance">AURA Finance</option>
                   <option value="aura_knowledge">AURA Knowledge</option>
                   <option value="aura_calendar">AURA Calendar</option>
+                  <option value="aura_study">AURA Study</option>
+                  <option value="aura_notifications">AURA Notification Hub</option>
                 </select>
               </label>
               <label>Record Title
@@ -255,8 +257,23 @@
           </div>
         </div>
         <div class="card">
-          <h3>Application Structured Records in Brain</h3>
-          <div id="app-records-list" class="record-list"></div>
+          <h3>24/7 Daily Diary Auto-Ingest &rarr; Notification Hub, Tasks &amp; Calendar</h3>
+          <p class="muted">Simulates AURA Daily Diary listening to daily conversations and automatically updating Memories, Calendar, Tasks, and Notification Hub.</p>
+          <div class="filter-row">
+            <input id="ingest-text" type="text" placeholder="e.g. Teacher said tomorrow is Maths exam and complete DBMS assignment. Meeting tomorrow at 3 PM." />
+            <button id="btn-ingest-send" class="btn-primary" type="button">Auto-Extract to Brain</button>
+          </div>
+          <div id="ingest-result" class="chat-preview muted">Extracted actions will appear here and update Notification Hub, Tasks, and Calendar.</div>
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <h3>Notification Hub (Auto-Updated Alerts)</h3>
+            <div id="notification-hub-list" class="record-list"></div>
+          </div>
+          <div class="card">
+            <h3>All Application Structured Records</h3>
+            <div id="app-records-list" class="record-list"></div>
+          </div>
         </div>
       </section>
 

@@ -283,6 +283,10 @@ bool PlatformDb::seed_applications() {
        R"(["read_memories","write_memories","documents","relationships"])"},
       {"aura_calendar", "AURA Calendar", "Events, appointments & daily planning", "Calendar",
        R"(["read_memories","write_memories","timeline"])"},
+      {"aura_study", "AURA Study", "Personal AI tutor, exam prep & learning progress", "Knowledge",
+       R"(["read_memories","write_memories","timeline"])"},
+      {"aura_notifications", "AURA Notification Hub", "Automated cross-app alerts, exams, meetings & deadlines", "General",
+       R"(["read_memories","write_memories","timeline"])"},
   };
   std::string now = Logger::current_iso_timestamp();
   for (const auto& s : seeds) {

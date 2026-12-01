@@ -844,6 +844,40 @@ void Server1App::setup_routes() {
     proxy_to_server3(req, res, *ctx, "POST", "/internal/brains/" + ctx->brain_id + "/app-records", app_id);
   });
 
+  // Cross-App Automatic AI Ingestion (e.g. 24/7 Daily Diary -> Calendar, Tasks, Notification Hub)
+  server_.Post("/api/apps/ingest", [this](const httplib::Request& req, httplib::Response& res) {
+    auto ctx = authenticate_request(req, res);
+    if (!ctx) return;
+    auto body = parse_body(req);
+    std::string source_app = body.value("source_app", "aura_diary");
+    auto perm = db_.query(
+        "SELECT can_write FROM user_app_permissions WHERE user_id = $1 AND app_id = $2 LIMIT 1;",
+        {ctx->user_id, source_app});
+    if (perm.ok && !perm.rows.empty() && perm.rows[0].value("can_write", "1") == "0") {
+      res.status = 403;
+      res.set_content(make_error("APP_WRITE_DENIED", "Write permission disabled for " + source_app).dump(),
+                      "application/json");
+      return;
+    }
+
+    nlohmann::json prov_cfg = nlohmann::json::object();
+    auto q = db_.query(
+        "SELECT provider, model, base_url, encrypted_api_key FROM ai_provider_configs WHERE user_id = $1 LIMIT 1;",
+        {ctx->user_id});
+    if (q.ok && !q.rows.empty()) prov_cfg = q.rows[0];
+    body["provider_config"] = prov_cfg;
+
+    std::string event_id = "evt_" + crypto::random_hex(6);
+    db_.execute(
+        "INSERT INTO app_events(event_id, user_id, brain_id, source_app, event_type, payload_json, status, created_at) "
+        "VALUES ($1, $2, $3, $4, 'auto_ingest', $5, 'routed', $6);",
+        {event_id, ctx->user_id, ctx->brain_id, source_app, body.dump(), Logger::current_iso_timestamp()});
+
+    auto s2 = HttpClient::post_json(
+        cfg_.server2_url + "/internal/ai/ingest", body, internal_headers(*ctx, source_app), 60000);
+    send_upstream(res, s2);
+  });
+
   // Database Inspector (DBMS Demonstration Mode)
   server_.Get("/api/inspector/my-brain/tables", [this](const httplib::Request& req, httplib::Response& res) {
     auto ctx = authenticate_request(req, res);

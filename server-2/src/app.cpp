@@ -158,7 +158,9 @@ void Server2App::setup_routes() {
     // Construct real Personal Brain context from Server 3
     auto brain_ctx = brain_client_.build_brain_context(brain_id, user_id, user_message);
     std::string sys_prompt =
-        "You are AURA, the user's Personal AI Identity operating on their isolated Personal Brain (" +
+        "You are AURA, the user's Personal AI Identity operating across all connected AURA apps "
+        "(Daily Diary, Study, Tasks, Calendar, Notification Hub, Health, Travel, Meetings, Finance, Knowledge) "
+        "on their isolated Personal Brain (" +
         brain_id + ").\n"
         "RULES:\n"
         "1. Never invent or fabricate personal memories, documents, or preferences.\n"
@@ -166,7 +168,11 @@ void Server2App::setup_routes() {
         "3. When the user asks to view, create, update, move, or delete personal information, ALWAYS call the provided backend tools so real SQLite database operations happen.\n"
         "4. Never claim a vault change succeeded unless the tool returned success.\n"
         "5. For delete operations, if the tool returns CONFIRMATION_REQUIRED, explain the exact target record to the user and ask them to confirm.\n"
-        "Current Personal Brain Context (JSON):\n" +
+        "6. CROSS-APP PROACTIVE INTELLIGENCE: Always inspect `recent_memories`, `app_records` (especially `aura_diary`, `aura_calendar`, `aura_tasks`, `aura_notifications`), and `timeline` in the Brain Context. "
+        "If the user asks to study or do something (e.g. 'teach me DBMS') while an urgent exam, meeting, or assignment deadline is stored in their Brain (e.g. Maths exam tomorrow from Daily Diary), PROACTIVELY remind them first before helping!\n"
+        "Active Source App: " +
+        source_app +
+        "\nCurrent Personal Brain Context (JSON):\n" +
         brain_ctx.dump();
 
     std::vector<ChatMessage> history;
@@ -311,6 +317,100 @@ void Server2App::setup_routes() {
     }
     res.status = 200;
     res.set_content(make_ok(t_res.output).dump(), "application/json");
+  });
+
+  // Automatic Cross-App Ingestion (e.g., 24/7 Daily Diary -> Calendar, Tasks, Notification Hub, Memories)
+  server_.Post("/internal/ai/ingest", [this](const httplib::Request& req, httplib::Response& res) {
+    if (!authenticate_internal(req, res)) return;
+    std::string user_id = hdr(req, "X-Aura-User-Id");
+    std::string brain_id = hdr(req, "X-Aura-Brain-Id");
+    if (user_id.empty() || !validator::is_valid_brain_id(brain_id)) {
+      res.status = 400;
+      res.set_content(make_error("MISSING_BRAIN_CONTEXT", "Authenticated user_id and brain_id required").dump(),
+                      "application/json");
+      return;
+    }
+
+    auto body = parse_body(req);
+    std::string source_app = body.value("source_app", "aura_diary");
+    std::string content = body.value("content", "");
+    if (content.empty()) {
+      res.status = 400;
+      res.set_content(make_error("EMPTY_CONTENT", "content is required").dump(), "application/json");
+      return;
+    }
+
+    nlohmann::json prov_json = body.value("provider_config", nlohmann::json::object());
+    ProviderConfig pcfg;
+    pcfg.provider = prov_json.value("provider", cfg_.default_ai_provider);
+    pcfg.model = prov_json.value("model", cfg_.default_ai_model);
+    pcfg.base_url = prov_json.value("base_url", "");
+    if (pcfg.base_url.empty()) {
+      if (pcfg.provider == "gemini") pcfg.base_url = cfg_.gemini_base_url;
+      else if (pcfg.provider == "anthropic") pcfg.base_url = cfg_.anthropic_base_url;
+      else if (pcfg.provider == "groq") pcfg.base_url = "https://api.groq.com/openai/v1";
+      else pcfg.base_url = cfg_.openai_base_url;
+    }
+    if (pcfg.provider == "groq" && (pcfg.model.empty() || pcfg.model == cfg_.default_ai_model)) {
+      if (prov_json.value("model", "").empty()) pcfg.model = "llama-3.3-70b-versatile";
+    }
+    if (prov_json.contains("encrypted_api_key") && !prov_json.value("encrypted_api_key", "").empty()) {
+      auto dec = crypto::decrypt_aes256_gcm(prov_json.value("encrypted_api_key", ""), cfg_.master_key);
+      if (dec) pcfg.api_key = *dec;
+    } else if (prov_json.contains("api_key")) {
+      pcfg.api_key = prov_json.value("api_key", "");
+    }
+    if (pcfg.api_key.empty()) {
+      res.status = 400;
+      res.set_content(
+          make_error("AI_PROVIDER_NOT_CONFIGURED",
+                     "Configure an external AI provider key in AI Settings to enable automatic cross-app extraction.")
+              .dump(),
+          "application/json");
+      return;
+    }
+
+    std::string sys_prompt =
+        "You are AURA's Autonomous Cross-App Brain Extractor for source app '" + source_app + "'.\n"
+        "Analyze the incoming daily conversation/event text and AUTOMATICALLY persist all relevant items using tools:\n"
+        "1. Call `create_memory` to store a concise episodic/long_term summary.\n"
+        "2. For any meeting, exam, or scheduled event -> call `create_app_record` with app_id='aura_calendar', record_type='event', category='Calendar'.\n"
+        "3. For any assignment, homework, or action item -> call `create_app_record` with app_id='aura_tasks', record_type='task', category='Tasks'.\n"
+        "4. For EVERY urgent reminder (exams, meetings, assignments) -> ALSO call `create_app_record` with app_id='aura_notifications', record_type='alert', category='General'.\n"
+        "Execute all needed tool calls, then return a short summary of what was updated.";
+
+    std::vector<ChatMessage> history = {
+        {"system", sys_prompt, "", "", {}},
+        {"user", "Source (" + source_app + "): " + content, "", "", {}},
+    };
+    auto provider = create_provider(pcfg.provider);
+    auto schemas = build_aura_tool_schemas();
+    nlohmann::json executed_tools = nlohmann::json::array();
+    std::string summary;
+
+    for (int step = 0; step < 6; ++step) {
+      auto p_res = provider->chat(pcfg, history, schemas);
+      if (!p_res.ok) {
+        res.status = p_res.http_status;
+        res.set_content(make_error(p_res.error_code, p_res.error_message).dump(), "application/json");
+        return;
+      }
+      if (p_res.tool_calls.empty()) {
+        summary = p_res.assistant_text;
+        break;
+      }
+      history.push_back({"assistant", p_res.assistant_text, "", "", p_res.tool_calls});
+      for (const auto& tc : p_res.tool_calls) {
+        auto t_res = tool_executor_.execute(user_id, brain_id, "Auto-ingest from " + source_app + ": " + content,
+                                            tc.name, tc.arguments);
+        executed_tools.push_back({{"tool", tc.name}, {"arguments", tc.arguments}, {"ok", t_res.ok}});
+        history.push_back({"tool", nlohmann::json{{"ok", t_res.ok}, {"data", t_res.output}}.dump(), tc.id, tc.name, {}});
+      }
+    }
+
+    res.status = 200;
+    res.set_content(make_ok({{"summary", summary}, {"tool_executions", executed_tools}}).dump(),
+                    "application/json");
   });
 }
 
