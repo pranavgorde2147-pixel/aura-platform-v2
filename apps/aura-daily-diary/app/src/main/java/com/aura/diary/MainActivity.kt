@@ -1,24 +1,26 @@
 package com.aura.diary
 
-import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,29 +28,117 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.*
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+object DiaryColors {
+    val Bg = Color(0xFF000000)
+    val Sidebar = Color(0xFF080808)
+    val Surface = Color(0xFF0F0F0F)
+    val SurfaceAlt = Color(0xFF161616)
+    val Border = Color(0xFF262626)
+    val Emerald = Color(0xFF10A37F)
+    val Mint = Color(0xFF19C37D)
+    val Amber = Color(0xFFF59E0B)
+    val Coral = Color(0xFFEF5350)
+    val Text = Color(0xFFFFFFFF)
+    val Muted = Color(0xFF8E8E93)
+}
+
+data class DiaryChatMsg(
+    val id: String = UUID.randomUUID().toString(),
+    val isUser: Boolean,
+    val text: String
+)
+
+enum class DiaryDest { CHAT, CALENDAR, VOICE }
+
+class DiaryClient(context: Context) {
+    private val prefs = context.getSharedPreferences("aura_diary_prefs", Context.MODE_PRIVATE)
+    private val gson = Gson()
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .build()
+
+    var baseUrl: String
+        get() = prefs.getString("base_url", "https://aura-server1a-core.onrender.com")
+            ?: "https://aura-server1a-core.onrender.com"
+        set(v) = prefs.edit().putString("base_url", v.trim().trimEnd('/')).apply()
+
+    var token: String
+        get() = prefs.getString("token", "") ?: ""
+        set(v) = prefs.edit().putString("token", v).apply()
+
+    var localBuffer: String
+        get() = prefs.getString("voice_buffer", "") ?: ""
+        set(v) = prefs.edit().putString("voice_buffer", v).apply()
+
+    suspend fun request(method: String, path: String, bodyObj: Any? = null): JsonObject = withContext(Dispatchers.IO) {
+        val reqBody = bodyObj?.let { gson.toJson(it).toRequestBody("application/json".toMediaType()) }
+        val builder = Request.Builder()
+            .url("$baseUrl$path")
+            .addHeader("X-Aura-Client-App", "aura_daily_diary")
+        if (token.isNotBlank()) builder.addHeader("Authorization", "Bearer $token")
+        when (method) {
+            "GET" -> builder.get()
+            "DELETE" -> builder.delete(reqBody)
+            else -> builder.method(method, reqBody ?: "{}".toRequestBody("application/json".toMediaType()))
+        }
+        val resp = http.newCall(builder.build()).execute()
+        val raw = resp.body?.string() ?: "{}"
+        val obj = runCatching { gson.fromJson(raw, JsonObject::class.java) }.getOrNull() ?: JsonObject()
+        if (!resp.isSuccessful) throw RuntimeException(obj.get("error")?.asString ?: "HTTP ${resp.code}")
+        obj
+    }
+
+    fun parseArray(obj: JsonObject, key: String): List<JsonObject> {
+        val el = obj.get(key)
+        if (el == null || !el.isJsonArray) return emptyList()
+        return (el as JsonArray).mapNotNull { if (it.isJsonObject) it.asJsonObject else null }
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val client = DiaryClient(applicationContext)
         setContent {
-            DiaryTheme {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    background = DiaryColors.Bg,
+                    surface = DiaryColors.Surface,
+                    primary = DiaryColors.Emerald,
+                    secondary = DiaryColors.Mint,
+                    onBackground = DiaryColors.Text,
+                    onSurface = DiaryColors.Text
+                )
+            ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = DiaryColors.Bg) {
-                    var loggedIn by remember { mutableStateOf(!client.token.isNullOrBlank()) }
-                    if (!loggedIn) DiaryLogin(client) { loggedIn = true }
-                    else DiaryShell(client) { client.logout(); loggedIn = false }
+                    DiaryApp()
                 }
             }
         }
@@ -56,265 +146,408 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun DiaryLogin(client: DiaryClient, onSuccess: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var url by remember { mutableStateOf(client.baseUrl) }
-    var email by remember { mutableStateOf("") }
-    var pass by remember { mutableStateOf("") }
-    var err by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+fun DiaryApp() {
+    val context = LocalContext.current
+    val client = remember { DiaryClient(context) }
+    var loggedIn by remember { mutableStateOf(client.token.isNotBlank()) }
+    if (!loggedIn) {
+        DiaryAuthScreen(client) { loggedIn = true }
+    } else {
+        DiaryMainShell(client) {
+            client.token = ""
+            loggedIn = false
+        }
+    }
+}
 
-    Column(modifier = Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
-        Text("AURA Daily Diary", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = DiaryColors.Indigo)
-        Text("Google Calendar Timeline • Hourly AI & Manual Notes", color = DiaryColors.Muted, fontSize = 13.sp)
-        Spacer(Modifier.height(16.dp))
-        OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Server 1 URL") }, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+@Composable
+fun DiaryAuthScreen(client: DiaryClient, onSuccess: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var server by remember { mutableStateOf(client.baseUrl) }
+    var showServer by remember { mutableStateOf(false) }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier.fillMaxSize().background(DiaryColors.Bg).padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier.size(56.dp).clip(CircleShape).background(Color.White),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Book, null, tint = Color.Black, modifier = Modifier.size(28.dp))
+        }
         Spacer(Modifier.height(14.dp))
-        Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
-            busy = true; err = ""; client.baseUrl = url
-            scope.launch {
-                try {
-                    val data = client.request("POST", "/api/auth/login", JsonObject().apply {
-                        addProperty("email", email.trim()); addProperty("password", pass)
-                    })
-                    client.token = data.get("token")?.asString
-                    onSuccess()
-                } catch (e: Exception) { err = e.message ?: "Login failed" }
-                finally { busy = false }
-            }
-        }) { Text(if (busy) "Signing in..." else "Sign In") }
-        if (err.isNotBlank()) { Spacer(Modifier.height(8.dp)); Text(err, color = DiaryColors.Coral, fontSize = 13.sp) }
+        Text("AURA Daily Diary", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = DiaryColors.Text)
+        Text("Calendar Memory, 5-Min Voice & AI Journal", color = DiaryColors.Muted, fontSize = 13.sp)
+        Spacer(Modifier.height(26.dp))
+
+        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("AURA Core Email") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(8.dp))
-        Text("Create new accounts in AURA Core.", color = DiaryColors.Muted, fontSize = 12.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Text(if (showServer) "Hide server URL" else "Server settings", color = DiaryColors.Muted, fontSize = 12.sp, modifier = Modifier.clickable { showServer = !showServer })
+        }
+        if (showServer) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(value = server, onValueChange = { server = it }, label = { Text("Server URL") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+        }
+        if (error.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(error, color = DiaryColors.Coral, fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(18.dp))
+        Button(
+            onClick = {
+                loading = true
+                error = ""
+                scope.launch {
+                    runCatching {
+                        client.baseUrl = server
+                        val res = client.request("POST", "/api/auth/login", mapOf("email" to email.trim(), "password" to password))
+                        client.token = res.get("token")?.asString ?: ""
+                    }.onSuccess { onSuccess() }.onFailure { error = it.message ?: "Login failed" }
+                    loading = false
+                }
+            },
+            enabled = !loading && email.isNotBlank() && password.isNotBlank(),
+            shape = RoundedCornerShape(28.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+            modifier = Modifier.fillMaxWidth().height(50.dp)
+        ) { Text(if (loading) "Connecting..." else "Continue", fontWeight = FontWeight.SemiBold) }
+    }
+}
+
+@Composable
+fun DiaryMainShell(client: DiaryClient, onLogout: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    var dest by remember { mutableStateOf(DiaryDest.CHAT) }
+    var records by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var messages by remember { mutableStateOf<List<DiaryChatMsg>>(emptyList()) }
+
+    fun refreshRecords() {
+        scope.launch {
+            runCatching {
+                val res = client.request("GET", "/api/apps/aura_daily_diary/dashboard")
+                records = client.parseArray(res, "records")
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { refreshRecords() }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = dest == DiaryDest.CHAT,
+        drawerContent = {
+            ModalDrawerSheet(drawerContainerColor = DiaryColors.Sidebar, modifier = Modifier.width(300.dp)) {
+                Column(Modifier.fillMaxSize().background(DiaryColors.Sidebar).padding(14.dp)) {
+                    Text("AURA Daily Diary", color = DiaryColors.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(8.dp))
+                    Spacer(Modifier.height(10.dp))
+                    DiaryDrawerRow(Icons.Default.EditNote, "New Diary Chat", true) {
+                        messages = emptyList()
+                        dest = DiaryDest.CHAT
+                        scope.launch { drawerState.close() }
+                    }
+                    DiaryDrawerRow(Icons.Default.CalendarMonth, "Google Calendar & Entries") {
+                        dest = DiaryDest.CALENDAR
+                        scope.launch { drawerState.close() }
+                    }
+                    DiaryDrawerRow(Icons.Default.GraphicEq, "5-Min Voice Agent") {
+                        dest = DiaryDest.VOICE
+                        scope.launch { drawerState.close() }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    HorizontalDivider(color = DiaryColors.Border)
+                    Spacer(Modifier.height(8.dp))
+                    DiaryDrawerRow(Icons.Default.Logout, "Log out", onClick = onLogout)
+                }
+            }
+        }
+    ) {
+        when (dest) {
+            DiaryDest.CHAT -> DiaryChatScreen(
+                client = client,
+                messages = messages,
+                onUpdateMessages = { messages = it },
+                onOpenDrawer = { scope.launch { drawerState.open() } },
+                onOpenCalendar = { dest = DiaryDest.CALENDAR },
+                onOpenVoice = { dest = DiaryDest.VOICE }
+            )
+            DiaryDest.CALENDAR -> DiaryCalendarScreen(
+                client = client,
+                records = records,
+                onRefresh = { refreshRecords() },
+                onBack = { dest = DiaryDest.CHAT }
+            )
+            DiaryDest.VOICE -> DiaryVoiceScreen(
+                client = client,
+                onRefresh = { refreshRecords() },
+                onBack = { dest = DiaryDest.CHAT }
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiaryDrawerRow(icon: ImageVector, label: String, highlight: Boolean = false, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onClick() }.padding(horizontal = 10.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = if (highlight) DiaryColors.Mint else DiaryColors.Text, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(label, color = DiaryColors.Text, fontSize = 14.sp, fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Normal)
+    }
+}
+
+@Composable
+fun DiaryChatScreen(
+    client: DiaryClient,
+    messages: List<DiaryChatMsg>,
+    onUpdateMessages: (List<DiaryChatMsg>) -> Unit,
+    onOpenDrawer: () -> Unit,
+    onOpenCalendar: () -> Unit,
+    onOpenVoice: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    var input by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+
+    val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) input = spoken
+    }
+
+    fun send(raw: String) {
+        val q = raw.trim()
+        if (q.isBlank() || sending) return
+        val next = messages + DiaryChatMsg(isUser = true, text = q)
+        onUpdateMessages(next)
+        input = ""
+        sending = true
+        scope.launch {
+            runCatching {
+                val res = client.request("POST", "/api/brain/chat", mapOf("message" to q))
+                res.get("reply")?.asString ?: "No response."
+            }.onSuccess { reply ->
+                onUpdateMessages(next + DiaryChatMsg(isUser = false, text = reply))
+            }.onFailure { err ->
+                onUpdateMessages(next + DiaryChatMsg(isUser = false, text = "Error: ${err.message}"))
+            }
+            sending = false
+        }
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(DiaryColors.Bg).imePadding()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(onClick = onOpenDrawer) { Icon(Icons.Default.Menu, null, tint = DiaryColors.Text) }
+            Text("AURA Diary", color = DiaryColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            IconButton(onClick = onOpenCalendar) { Icon(Icons.Default.CalendarMonth, null, tint = DiaryColors.Mint) }
+        }
+
+        if (messages.isEmpty()) {
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.White), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.AutoAwesome, null, tint = Color.Black, modifier = Modifier.size(26.dp))
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("How was your day?", color = DiaryColors.Text, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(18.dp))
+                listOf(
+                    "Summarize my diary entries from this week" to { send("Summarize my diary entries from this week") },
+                    "Open Google Calendar & Edit Entries" to onOpenCalendar,
+                    "Open 5-Min Voice Agent Buffer" to onOpenVoice
+                ).forEach { (label, action) ->
+                    Surface(
+                        color = DiaryColors.Surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, DiaryColors.Border),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { action() }
+                    ) {
+                        Text(label, color = DiaryColors.Text, fontSize = 14.sp, modifier = Modifier.padding(14.dp))
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(vertical = 12.dp)
+            ) {
+                items(messages, key = { it.id }) { msg ->
+                    if (msg.isUser) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            Surface(color = DiaryColors.SurfaceAlt, shape = RoundedCornerShape(20.dp), modifier = Modifier.widthIn(max = 290.dp)) {
+                                Text(msg.text, color = DiaryColors.Text, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+                            }
+                        }
+                    } else {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                            Box(modifier = Modifier.size(28.dp).clip(CircleShape).background(DiaryColors.Emerald), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Book, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text(msg.text, color = DiaryColors.Text, fontSize = 15.sp, lineHeight = 22.sp, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        Surface(
+            color = DiaryColors.SurfaceAlt,
+            shape = RoundedCornerShape(28.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp).navigationBarsPadding()
+        ) {
+            Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onOpenCalendar, modifier = Modifier.size(38.dp)) {
+                    Icon(Icons.Default.CalendarMonth, null, tint = DiaryColors.Text)
+                }
+                Box(modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 8.dp)) {
+                    if (input.isEmpty()) Text("Message AURA Diary...", color = DiaryColors.Muted, fontSize = 15.sp)
+                    BasicTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        maxLines = 4,
+                        textStyle = TextStyle(color = DiaryColors.Text, fontSize = 15.sp),
+                        cursorBrush = SolidColor(DiaryColors.Text),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                        }
+                        runCatching { speechLauncher.launch(intent) }
+                    },
+                    modifier = Modifier.size(38.dp)
+                ) { Icon(Icons.Default.Mic, null, tint = DiaryColors.Text) }
+                Spacer(Modifier.width(4.dp))
+                val canSend = input.isNotBlank() && !sending
+                Box(
+                    modifier = Modifier.size(36.dp).clip(CircleShape).background(if (canSend) Color.White else DiaryColors.Border).clickable(enabled = canSend) { send(input) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.ArrowUpward, null, tint = if (canSend) Color.Black else DiaryColors.Muted, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DiaryShell(client: DiaryClient, onLogout: () -> Unit) {
+fun DiaryCalendarScreen(
+    client: DiaryClient,
+    records: List<JsonObject>,
+    onRefresh: () -> Unit,
+    onBack: () -> Unit
+) {
     val scope = rememberCoroutineScope()
-    val gson = remember { Gson() }
-    var tab by remember { mutableIntStateOf(0) }
-    var records by remember { mutableStateOf(client.getCachedRecords()) }
-    var selectedDate by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())) }
-    var status by remember { mutableStateOf("") }
-
-    // Manual Add / Edit dialog state
+    var currentMonth by remember { mutableStateOf(YearMonth.now()) }
+    var selectedDate by remember { mutableStateOf(LocalDate.now()) }
     var showEditor by remember { mutableStateOf(false) }
-    var editRecordId by remember { mutableStateOf<Long?>(null) }
-    var editTitle by remember { mutableStateOf("") }
-    var editHour by remember { mutableStateOf("20:00-21:00") }
-    var editSummary by remember { mutableStateOf("") }
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var entryHour by remember { mutableStateOf("09:00") }
+    var entryTitle by remember { mutableStateOf("") }
+    var entryContent by remember { mutableStateOf("") }
 
-    fun refreshFromServer() = scope.launch {
-        runCatching {
-            val dash = client.request("GET", "/api/apps/aura_diary/dashboard")
-            val arr = dash.getAsJsonArray("records") ?: JsonArray()
-            client.cacheRecords(arr.toString())
-            records = client.getCachedRecords()
-        }.onFailure { status = it.message ?: "Refresh failed" }
+    val selectedStr = selectedDate.format(DateTimeFormatter.ISO_LOCAL_DATE)
+    val dayRecords = remember(records, selectedStr) {
+        records.filter {
+            val d = it.get("record_date")?.asString ?: it.get("created_at")?.asString ?: ""
+            d.startsWith(selectedStr)
+        }
     }
-
-    LaunchedEffect(Unit) { refreshFromServer() }
-
-    if (showEditor) {
-        AlertDialog(
-            onDismissRequest = { showEditor = false },
-            containerColor = DiaryColors.Surface,
-            title = { Text(if (editRecordId == null) "New Diary Entry ($selectedDate)" else "Edit Entry ($selectedDate)") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = editHour, onValueChange = { editHour = it }, label = { Text("Hour Slot (e.g. 14:00-15:00)") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = editTitle, onValueChange = { editTitle = it }, label = { Text("Title / Topic") }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = editSummary, onValueChange = { editSummary = it }, label = { Text("Diary Notes / Summary") }, minLines = 3, modifier = Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    if (editSummary.isBlank() && editTitle.isBlank()) return@Button
-                    val id = editRecordId
-                    val finalTitle = editTitle.ifBlank { "Diary ($editHour)" }
-                    val payload = JsonObject().apply {
-                        addProperty("due_date", selectedDate)
-                        addProperty("start_time", editHour.take(5))
-                        addProperty("hour_slot", editHour)
-                        addProperty("summary", editSummary.trim())
-                        addProperty("status", "logged")
-                    }
-                    showEditor = false
-                    scope.launch {
-                        runCatching {
-                            if (id == null) {
-                                client.request("POST", "/api/apps/records", JsonObject().apply {
-                                    addProperty("app_id", "aura_diary")
-                                    addProperty("record_type", "manual_entry")
-                                    addProperty("title", finalTitle)
-                                    addProperty("category", "Diary")
-                                    addProperty("summary", editSummary.trim())
-                                    add("payload", payload)
-                                })
-                                status = "Saved entry for $selectedDate"
-                            } else {
-                                client.request("PUT", "/api/apps/records/$id", JsonObject().apply {
-                                    addProperty("title", finalTitle)
-                                    add("payload", payload)
-                                })
-                                status = "Updated entry #$id"
-                            }
-                            refreshFromServer()
-                        }.onFailure { status = it.message ?: "Save failed" }
-                    }
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showEditor = false }) { Text("Cancel") } }
-        )
+    val datesWithEntries = remember(records) {
+        records.mapNotNull { (it.get("record_date")?.asString ?: it.get("created_at")?.asString)?.take(10) }.toSet()
     }
 
     Scaffold(
         containerColor = DiaryColors.Bg,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = DiaryColors.Surface),
-                title = { Text("AURA Daily Diary", fontWeight = FontWeight.Bold) },
+                title = { Text("Calendar & Entries", fontWeight = FontWeight.SemiBold, fontSize = 18.sp) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) } },
                 actions = {
-                    IconButton(onClick = { refreshFromServer() }) { Icon(Icons.Default.Refresh, null, tint = DiaryColors.Mint) }
-                    IconButton(onClick = onLogout) { Icon(Icons.Default.Logout, null, tint = DiaryColors.Muted) }
-                }
-            )
-        },
-        floatingActionButton = {
-            if (tab == 0) {
-                FloatingActionButton(
-                    containerColor = DiaryColors.Indigo,
-                    onClick = {
-                        editRecordId = null
-                        editTitle = ""
-                        editHour = "${SimpleDateFormat("HH", Locale.US).format(Date())}:00-${SimpleDateFormat("HH", Locale.US).format(Date())}:59"
-                        editSummary = ""
+                    FilledTonalButton(onClick = {
+                        editingId = null
+                        entryHour = "09:00"
+                        entryTitle = ""
+                        entryContent = ""
                         showEditor = true
+                    }) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add")
                     }
-                ) { Icon(Icons.Default.Add, contentDescription = "Add Entry", tint = Color.White) }
-            }
-        },
-        bottomBar = {
-            NavigationBar(containerColor = DiaryColors.Surface) {
-                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.CalendarMonth, null) }, label = { Text("Calendar") })
-                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Mic, null) }, label = { Text("Voice Agent") })
-            }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = DiaryColors.Sidebar)
+            )
         }
-    ) { pad ->
-        Box(modifier = Modifier.padding(pad).fillMaxSize()) {
-            if (tab == 0) {
-                GoogleStyleCalendarTab(
-                    records = records,
-                    gson = gson,
-                    selectedDate = selectedDate,
-                    onSelectDate = { selectedDate = it },
-                    onEdit = { id, title, hour, sum ->
-                        editRecordId = id; editTitle = title; editHour = hour; editSummary = sum; showEditor = true
-                    },
-                    onDelete = { id ->
-                        scope.launch {
-                            runCatching { client.request("DELETE", "/api/apps/records/$id"); status = "Deleted"; refreshFromServer() }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = DiaryColors.Surface), border = BorderStroke(1.dp, DiaryColors.Border), shape = RoundedCornerShape(16.dp)) {
+                    Column(Modifier.padding(14.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { currentMonth = currentMonth.minusMonths(1) }) { Icon(Icons.Default.ChevronLeft, null) }
+                            Text("${currentMonth.month.name.lowercase().replaceFirstChar { it.uppercase() }} ${currentMonth.year}", fontWeight = FontWeight.Bold, color = DiaryColors.Text)
+                            IconButton(onClick = { currentMonth = currentMonth.plusMonths(1) }) { Icon(Icons.Default.ChevronRight, null) }
                         }
-                    }
-                )
-            } else {
-                VoiceListenerTab(client, selectedDate, onSynced = { status = it; refreshFromServer() })
-            }
-            if (status.isNotBlank()) {
-                Snackbar(
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
-                    action = { TextButton(onClick = { status = "" }) { Text("OK") } }
-                ) { Text(status) }
-            }
-        }
-    }
-}
-
-@Composable
-fun GoogleStyleCalendarTab(
-    records: List<JsonObject>,
-    gson: Gson,
-    selectedDate: String,
-    onSelectDate: (String) -> Unit,
-    onEdit: (Long, String, String, String) -> Unit,
-    onDelete: (Long) -> Unit
-) {
-    val todayStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
-    var viewCal by remember { mutableStateOf(Calendar.getInstance()) }
-
-    // Group all diary entries by YYYY-MM-DD
-    val byDate = remember(records) {
-        records.groupBy { r ->
-            val p = runCatching { gson.fromJson(r.get("payload_json")?.asString ?: "{}", JsonObject::class.java) }.getOrNull()
-            p?.get("due_date")?.asString ?: r.get("created_at")?.asString?.take(10) ?: todayStr
-        }
-    }
-
-    val year = viewCal.get(Calendar.YEAR)
-    val month = viewCal.get(Calendar.MONTH)
-    val monthTitle = SimpleDateFormat("MMMM yyyy", Locale.US).format(viewCal.time)
-    val firstDayCal = (viewCal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
-    val offset = firstDayCal.get(Calendar.DAY_OF_WEEK) - 1
-    val daysInMonth = firstDayCal.getActualMaximum(Calendar.DAY_OF_MONTH)
-    val cells: List<Int?> = List(offset) { null } + (1..daysInMonth).map { it }
-
-    val dayEntries = (byDate[selectedDate] ?: emptyList()).sortedBy { r ->
-        val p = runCatching { gson.fromJson(r.get("payload_json")?.asString ?: "{}", JsonObject::class.java) }.getOrNull()
-        p?.get("start_time")?.asString ?: "00:00"
-    }
-
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Surface(shape = RoundedCornerShape(14.dp), color = DiaryColors.Surface, border = BorderStroke(1.dp, DiaryColors.Border)) {
-                Column(Modifier.padding(12.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { viewCal = (viewCal.clone() as Calendar).apply { add(Calendar.MONTH, -1) } }) {
-                            Icon(Icons.Default.ChevronLeft, null)
-                        }
-                        Text(monthTitle, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                        Row {
-                            TextButton(onClick = {
-                                viewCal = Calendar.getInstance()
-                                onSelectDate(todayStr)
-                            }) { Text("Today", color = DiaryColors.Mint, fontSize = 12.sp) }
-                            IconButton(onClick = { viewCal = (viewCal.clone() as Calendar).apply { add(Calendar.MONTH, 1) } }) {
-                                Icon(Icons.Default.ChevronRight, null)
+                        Row(Modifier.fillMaxWidth()) {
+                            listOf("S", "M", "T", "W", "T", "F", "S").forEach {
+                                Text(it, modifier = Modifier.weight(1f), textAlign = TextAlign.Center, color = DiaryColors.Muted, fontSize = 11.sp)
                             }
                         }
-                    }
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        listOf("S", "M", "T", "W", "T", "F", "S").forEach { d ->
-                            Text(d, modifier = Modifier.weight(1f), textAlign = TextAlign.Center, color = DiaryColors.Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    cells.chunked(7).forEach { week ->
-                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                            for (i in 0 until 7) {
-                                val dayNum = week.getOrNull(i)
-                                if (dayNum == null) {
-                                    Spacer(Modifier.weight(1f).height(42.dp))
-                                } else {
-                                    val dateStr = "%04d-%02d-%02d".format(year, month + 1, dayNum)
-                                    val count = byDate[dateStr]?.size ?: 0
-                                    val isSel = dateStr == selectedDate
-                                    val isToday = dateStr == todayStr
-                                    Surface(
-                                        modifier = Modifier.weight(1f).height(42.dp).padding(2.dp).clickable { onSelectDate(dateStr) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (isSel) DiaryColors.Indigo else Color.Transparent,
-                                        border = if (isToday && !isSel) BorderStroke(1.dp, DiaryColors.Mint) else null
+                        Spacer(Modifier.height(6.dp))
+                        val firstDay = currentMonth.atDay(1).dayOfWeek.value % 7
+                        val daysInMonth = currentMonth.lengthOfMonth()
+                        val cells = List(firstDay) { null } + (1..daysInMonth).map { currentMonth.atDay(it) }
+                        cells.chunked(7).forEach { week ->
+                            Row(Modifier.fillMaxWidth()) {
+                                for (i in 0 until 7) {
+                                    val date = week.getOrNull(i)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .clip(CircleShape)
+                                            .background(if (date == selectedDate) Color.White else Color.Transparent)
+                                            .clickable(enabled = date != null) { if (date != null) selectedDate = date },
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                                            Text("$dayNum", fontSize = 13.sp, fontWeight = if (isSel || isToday) FontWeight.Bold else FontWeight.Normal)
-                                            if (count > 0) {
-                                                Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(if (isSel) Color.White else DiaryColors.Mint))
+                                        if (date != null) {
+                                            val hasDot = datesWithEntries.contains(date.format(DateTimeFormatter.ISO_LOCAL_DATE))
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text("${date.dayOfMonth}", color = if (date == selectedDate) Color.Black else DiaryColors.Text, fontSize = 13.sp, fontWeight = if (date == selectedDate) FontWeight.Bold else FontWeight.Normal)
+                                                if (hasDot) Box(Modifier.size(4.dp).clip(CircleShape).background(if (date == selectedDate) Color.Black else DiaryColors.Mint))
                                             }
                                         }
                                     }
@@ -324,139 +557,123 @@ fun GoogleStyleCalendarTab(
                     }
                 }
             }
-        }
 
-        item {
-            Surface(shape = RoundedCornerShape(12.dp), color = DiaryColors.Surface, border = BorderStroke(1.dp, DiaryColors.Border), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
-                    Text("Day Summary • $selectedDate (${dayEntries.size} entries)", fontWeight = FontWeight.Bold, color = DiaryColors.Mint, fontSize = 14.sp)
-                    Spacer(Modifier.height(4.dp))
-                    if (dayEntries.isEmpty()) {
-                        Text("No entries recorded on this day. Tap + to add a manual note or sync from Voice Agent.", color = DiaryColors.Muted, fontSize = 12.sp)
-                    } else {
-                        val combined = dayEntries.mapNotNull { r ->
-                            val p = runCatching { gson.fromJson(r.get("payload_json")?.asString ?: "{}", JsonObject::class.java) }.getOrNull()
-                            p?.get("summary")?.asString ?: p?.get("details")?.asString
-                        }.joinToString(" • ")
-                        Text(combined.ifBlank { "Tap an entry below to view or edit." }, color = DiaryColors.Text, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
+            item { Text("Entries for $selectedStr (${dayRecords.size})", fontWeight = FontWeight.SemiBold, color = DiaryColors.Text) }
 
-        items(dayEntries) { rec ->
-            val id = rec.get("id")?.asLong ?: 0L
-            val title = rec.get("title")?.asString ?: ""
-            val p = runCatching { gson.fromJson(rec.get("payload_json")?.asString ?: "{}", JsonObject::class.java) }.getOrNull()
-            val hour = p?.get("hour_slot")?.asString ?: p?.get("start_time")?.asString ?: "Note"
-            val sum = p?.get("summary")?.asString ?: p?.get("details")?.asString ?: ""
-            Surface(shape = RoundedCornerShape(12.dp), color = DiaryColors.Surface, border = BorderStroke(1.dp, DiaryColors.Border), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("$hour • $title", fontWeight = FontWeight.SemiBold, color = DiaryColors.Indigo, modifier = Modifier.weight(1f))
-                        Row {
-                            IconButton(onClick = { onEdit(id, title, hour, sum) }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit", tint = DiaryColors.Mint, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { onDelete(id) }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = DiaryColors.Coral, modifier = Modifier.size(18.dp))
-                            }
+            items(dayRecords) { r ->
+                val id = r.get("id")?.asString ?: ""
+                val title = r.get("title")?.asString ?: "Diary Entry"
+                val content = r.get("content")?.asString ?: ""
+                Card(colors = CardDefaults.cardColors(containerColor = DiaryColors.Surface), border = BorderStroke(1.dp, DiaryColors.Border), shape = RoundedCornerShape(14.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(title, fontWeight = FontWeight.SemiBold, color = DiaryColors.Text)
+                            if (content.isNotBlank()) Text(content, color = DiaryColors.Muted, fontSize = 13.sp)
+                        }
+                        IconButton(onClick = {
+                            editingId = id
+                            entryTitle = title
+                            entryContent = content
+                            showEditor = true
+                        }) { Icon(Icons.Default.Edit, null, tint = DiaryColors.Mint) }
+                        if (id.isNotBlank()) {
+                            IconButton(onClick = {
+                                scope.launch { runCatching { client.request("DELETE", "/api/apps/records/$id"); onRefresh() } }
+                            }) { Icon(Icons.Default.DeleteOutline, null, tint = DiaryColors.Coral) }
                         }
                     }
-                    Text(sum, color = DiaryColors.Text, fontSize = 13.sp)
                 }
             }
         }
+    }
+
+    if (showEditor) {
+        AlertDialog(
+            containerColor = DiaryColors.Surface,
+            onDismissRequest = { showEditor = false },
+            title = { Text(if (editingId == null) "New Entry ($selectedStr)" else "Edit Entry", color = DiaryColors.Text) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = entryHour, onValueChange = { entryHour = it }, label = { Text("Hour (HH:mm)") }, singleLine = true)
+                    OutlinedTextField(value = entryTitle, onValueChange = { entryTitle = it }, label = { Text("Title") }, singleLine = true)
+                    OutlinedTextField(value = entryContent, onValueChange = { entryContent = it }, label = { Text("Diary Notes") }, minLines = 3)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    scope.launch {
+                        runCatching {
+                            val payload = mapOf(
+                                "record_type" to "diary_hour",
+                                "record_date" to selectedStr,
+                                "title" to "${entryHour.trim()} • ${entryTitle.trim().ifBlank { "Diary" }}",
+                                "content" to entryContent.trim()
+                            )
+                            if (editingId == null) client.request("POST", "/api/apps/records", payload)
+                            else client.request("PUT", "/api/apps/records/$editingId", payload)
+                            showEditor = false
+                            onRefresh()
+                        }
+                    }
+                }, enabled = entryContent.isNotBlank()) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showEditor = false }) { Text("Cancel") } }
+        )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun VoiceListenerTab(client: DiaryClient, selectedDate: String, onSynced: (String) -> Unit) {
-    val ctx = LocalContext.current
+fun DiaryVoiceScreen(client: DiaryClient, onRefresh: () -> Unit, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var chunks by remember { mutableStateOf(client.getBufferedChunks()) }
-    var chunkInput by remember { mutableStateOf("") }
-    var listening by remember { mutableStateOf(false) }
+    var buffer by remember { mutableStateOf(client.localBuffer) }
+    var chunk by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
 
-    val audioPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            val sr = SpeechRecognizer.createSpeechRecognizer(ctx)
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            }
-            sr.setRecognitionListener(object : RecognitionListener {
-                override fun onResults(results: Bundle?) {
-                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    if (!text.isNullOrBlank()) {
-                        val t = SimpleDateFormat("HH:mm", Locale.US).format(Date())
-                        client.addChunk("[$t] $text")
-                        chunks = client.getBufferedChunks()
-                        onSynced("Captured speech chunk locally (audio discarded).")
-                    }
-                    listening = false; sr.destroy()
-                }
-                override fun onError(error: Int) { listening = false; sr.destroy() }
-                override fun onReadyForSpeech(params: Bundle?) { listening = true }
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onPartialResults(partialResults: Bundle?) {}
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-            sr.startListening(intent)
+    Scaffold(
+        containerColor = DiaryColors.Bg,
+        topBar = {
+            TopAppBar(
+                title = { Text("5-Min Voice-to-Text Agent", fontWeight = FontWeight.SemiBold, fontSize = 18.sp) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) } },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = DiaryColors.Sidebar)
+            )
         }
-    }
-
-    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Surface(shape = RoundedCornerShape(12.dp), color = DiaryColors.Surface, border = BorderStroke(1.dp, DiaryColors.Border)) {
-                Column(Modifier.padding(14.dp)) {
-                    Text("5-Min Voice-to-Text Buffer (${chunks.size} chunks)", fontWeight = FontWeight.Bold)
-                    Text("Audio is converted on-device and discarded; only text is buffered until hourly AI sync.", color = DiaryColors.Muted, fontSize = 12.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(value = chunkInput, onValueChange = { chunkInput = it }, placeholder = { Text("Type or paste transcript chunk...") }, modifier = Modifier.weight(1f))
-                        Button(onClick = {
-                            if (chunkInput.isNotBlank()) {
-                                val t = SimpleDateFormat("HH:mm", Locale.US).format(Date())
-                                client.addChunk("[$t] ${chunkInput.trim()}")
-                                chunks = client.getBufferedChunks()
-                                chunkInput = ""
-                            }
-                        }) { Text("+") }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { audioPerm.launch(Manifest.permission.RECORD_AUDIO) }) {
-                            Icon(Icons.Default.Mic, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (listening) "Listening..." else "Record Voice Chunk")
-                        }
-                        Button(enabled = chunks.isNotEmpty(), onClick = {
-                            scope.launch {
-                                runCatching {
-                                    val hr = SimpleDateFormat("HH", Locale.US).format(Date())
-                                    val arr = JsonArray().apply { chunks.forEach { add(it) } }
-                                    client.request("POST", "/api/apps/ingest", JsonObject().apply {
-                                        addProperty("source_app", "aura_diary")
-                                        addProperty("date", selectedDate)
-                                        addProperty("hour_slot", "$hr:00-$hr:59")
-                                        add("chunks", arr)
-                                    })
-                                    client.clearChunks(); chunks = emptyList()
-                                    onSynced("Hour summarized & added to Calendar!")
-                                }.onFailure { onSynced("Sync error: ${it.message}") }
-                            }
-                        }) { Text("Summarize Hour (${chunks.size})") }
-                    }
-                }
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (status.isNotBlank()) Text(status, color = DiaryColors.Mint, fontSize = 12.sp)
+            Text("Audio is transcribed on-phone every 5 minutes and deleted locally; only compact text is synced hourly to AURA.", color = DiaryColors.Muted, fontSize = 12.sp)
+            OutlinedTextField(value = chunk, onValueChange = { chunk = it }, label = { Text("Add 5-Min Transcript Chunk") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+            Button(
+                onClick = {
+                    val next = (buffer + "\n" + chunk.trim()).trim()
+                    buffer = next
+                    client.localBuffer = next
+                    chunk = ""
+                    status = "Buffered locally on phone"
+                },
+                enabled = chunk.isNotBlank(),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Append 5-Min Chunk") }
+            Card(colors = CardDefaults.cardColors(containerColor = DiaryColors.Surface), border = BorderStroke(1.dp, DiaryColors.Border), modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Text(buffer.ifBlank { "Hourly buffer is empty." }, color = DiaryColors.Text, fontSize = 13.sp, modifier = Modifier.padding(14.dp))
             }
-        }
-        items(chunks) { ch ->
-            Surface(shape = RoundedCornerShape(10.dp), color = DiaryColors.Surface, border = BorderStroke(1.dp, DiaryColors.Border), modifier = Modifier.fillMaxWidth()) {
-                Text(ch, modifier = Modifier.padding(10.dp), fontSize = 13.sp)
-            }
+            Button(
+                onClick = {
+                    scope.launch {
+                        runCatching {
+                            client.request("POST", "/api/apps/ingest", mapOf("text" to buffer))
+                            buffer = ""
+                            client.localBuffer = ""
+                            status = "Hourly summary synced to AURA Brain!"
+                            onRefresh()
+                        }.onFailure { status = it.message ?: "Sync failed" }
+                    }
+                },
+                enabled = buffer.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = DiaryColors.Emerald),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Sync Hourly Buffer to Server") }
         }
     }
 }
