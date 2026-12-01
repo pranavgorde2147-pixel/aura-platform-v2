@@ -114,6 +114,14 @@ bool PlatformDb::connect_and_migrate() {
                       {{"error", pg_conn_ ? PQerrorMessage(pg_conn_) : "null conn"}});
         return false;
       }
+      PGresult* s_res = PQexec(pg_conn_, "CREATE SCHEMA IF NOT EXISTS aura_cpp; SET search_path TO aura_cpp;");
+      if (PQresultStatus(s_res) != PGRES_COMMAND_OK) {
+        Logger::error("PostgreSQL schema setup failed", {{"error", PQerrorMessage(pg_conn_)}});
+        PQclear(s_res);
+        return false;
+      }
+      PQclear(s_res);
+
       PGresult* res = PQexec(pg_conn_, kPlatformInitSql);
       if (PQresultStatus(res) != PGRES_COMMAND_OK) {
         Logger::error("PostgreSQL migration failed", {{"error", PQerrorMessage(pg_conn_)}});
@@ -160,7 +168,11 @@ DbResult PlatformDb::query(const std::string& pg_sql, const std::vector<std::str
       out.error = "PostgreSQL not connected";
       return out;
     }
-    if (PQstatus(pg_conn_) != CONNECTION_OK) PQreset(pg_conn_);
+    if (PQstatus(pg_conn_) != CONNECTION_OK) {
+      PQreset(pg_conn_);
+      PGresult* s_res = PQexec(pg_conn_, "SET search_path TO aura_cpp;");
+      if (s_res) PQclear(s_res);
+    }
 
     std::vector<const char*> c_params;
     c_params.reserve(params.size());
