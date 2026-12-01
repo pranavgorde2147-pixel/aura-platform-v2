@@ -907,6 +907,73 @@ void Server1App::setup_routes() {
     send_upstream(res, s2);
   });
 
+  // Ecosystem Bootstrap & App Discovery for Android/Mobile Clients
+  server_.Get("/api/apps/bootstrap", [this](const httplib::Request& req, httplib::Response& res) {
+    auto ctx = authenticate_request(req, res);
+    if (!ctx) return;
+    auto apps = db_.query("SELECT app_id, name, description, category, capabilities_json, health_status FROM applications ORDER BY name ASC;");
+    auto ai = db_.query("SELECT provider, model FROM ai_provider_configs WHERE user_id = $1 LIMIT 1;", {ctx->user_id});
+    res.status = 200;
+    res.set_content(
+        make_ok({
+                    {"user", {{"user_id", ctx->user_id}, {"email", ctx->email}, {"full_name", ctx->full_name}, {"role", ctx->role}}},
+                    {"brain", {{"brain_id", ctx->brain_id}, {"ai_identity", ctx->ai_identity}}},
+                    {"ai_configured", ai.ok && !ai.rows.empty()},
+                    {"applications", apps.ok ? apps.rows : nlohmann::json::array()},
+                    {"endpoints",
+                     {{"chat", "/api/brain/chat"},
+                      {"ingest", "/api/apps/ingest"},
+                      {"plan_schedule", "/api/apps/plan-schedule"},
+                      {"app_records", "/api/apps/records"},
+                      {"memories", "/api/brain/memories"},
+                      {"preferences", "/api/brain/preferences"},
+                      {"documents", "/api/vault/documents"},
+                      {"timeline", "/api/brain/timeline"}}},
+                })
+            .dump(),
+        "application/json");
+  });
+
+  // Unified App Dashboard (fetches app records + unread notifications + permissions in 1 call)
+  server_.Get(R"(/api/apps/([A-Za-z0-9_\-]+)/dashboard)",
+              [this](const httplib::Request& req, httplib::Response& res) {
+                auto ctx = authenticate_request(req, res);
+                if (!ctx) return;
+                std::string app_id = req.matches[1];
+                auto perm = db_.query(
+                    "SELECT can_read, can_write, can_delete FROM user_app_permissions WHERE user_id = $1 AND app_id = $2 LIMIT 1;",
+                    {ctx->user_id, app_id});
+                if (perm.ok && !perm.rows.empty() && perm.rows[0].value("can_read", "1") == "0") {
+                  res.status = 403;
+                  res.set_content(make_error("APP_READ_DENIED", "Read permission disabled for " + app_id).dump(),
+                                  "application/json");
+                  return;
+                }
+                auto recs = HttpClient::get(
+                    cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/app-records?app_id=" + app_id,
+                    internal_headers(*ctx, app_id),
+                    15000);
+                auto notifs = HttpClient::get(
+                    cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/app-records?app_id=aura_notifications",
+                    internal_headers(*ctx, app_id),
+                    15000);
+                auto prefs = HttpClient::get(
+                    cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/preferences",
+                    internal_headers(*ctx, app_id),
+                    15000);
+                res.status = 200;
+                res.set_content(
+                    make_ok({
+                                {"app_id", app_id},
+                                {"permissions", perm.ok && !perm.rows.empty() ? perm.rows[0] : nlohmann::json{{"can_read", "1"}, {"can_write", "1"}, {"can_delete", "0"}}},
+                                {"records", recs.ok() ? recs.json_or_empty()["data"].value("records", nlohmann::json::array()) : nlohmann::json::array()},
+                                {"notifications", notifs.ok() ? notifs.json_or_empty()["data"].value("records", nlohmann::json::array()) : nlohmann::json::array()},
+                                {"preferences", prefs.ok() ? prefs.json_or_empty()["data"].value("preferences", nlohmann::json::array()) : nlohmann::json::array()},
+                            })
+                        .dump(),
+                    "application/json");
+              });
+
   // Database Inspector (DBMS Demonstration Mode)
   server_.Get("/api/inspector/my-brain/tables", [this](const httplib::Request& req, httplib::Response& res) {
     auto ctx = authenticate_request(req, res);
