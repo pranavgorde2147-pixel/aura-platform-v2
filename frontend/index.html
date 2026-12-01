@@ -257,6 +257,28 @@
           </div>
         </div>
         <div class="card">
+          <h3>AURA Health &amp; Personal Doctor (Gym, Water, Steps, Sleep, Medicine &amp; Medical Reports)</h3>
+          <p class="muted">Tracks fitness &amp; medical records in your Brain. Medicine timings auto-create Notification Hub alerts, and low sleep/medical records inform Study &amp; other apps.</p>
+          <div class="filter-row">
+            <select id="health-type">
+              <option value="sleep">Sleep (hours)</option>
+              <option value="water">Water Intake (ml)</option>
+              <option value="steps">Steps Count</option>
+              <option value="gym">Gym / Workout</option>
+              <option value="medicine">Medicine &amp; Timing</option>
+              <option value="medical_report">Medical Report / Condition</option>
+            </select>
+            <input id="health-value" type="text" placeholder="e.g. 4.5 hours, 2500 ml, Push Day, Vitamin D @ 09:00, Low Vitamin D" />
+            <input id="health-time" type="text" placeholder="Time (e.g. 09:00) optional" style="max-width:170px;" />
+            <button id="btn-health-log" class="btn-primary" type="button">Log Health</button>
+          </div>
+          <div class="filter-row">
+            <input id="doctor-question" type="text" placeholder="Ask Personal Doctor (e.g. What food should I eat today based on my medical report & gym?)" />
+            <button id="btn-doctor-ask" class="btn-secondary" type="button">Ask Personal Doctor</button>
+          </div>
+          <div id="doctor-reply" class="chat-preview muted">Personal Doctor advice based on your stored health &amp; medical records will appear here.</div>
+        </div>
+        <div class="card">
           <h3>24/7 Daily Diary Auto-Ingest &rarr; Notification Hub, Tasks &amp; Calendar</h3>
           <p class="muted">Simulates AURA Daily Diary listening to daily conversations and automatically updating Memories, Calendar, Tasks, and Notification Hub.</p>
           <div class="filter-row">

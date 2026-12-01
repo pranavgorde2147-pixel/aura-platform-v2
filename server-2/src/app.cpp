@@ -157,19 +157,23 @@ void Server2App::setup_routes() {
 
     // Construct real Personal Brain context from Server 3
     auto brain_ctx = brain_client_.build_brain_context(brain_id, user_id, user_message);
+    std::string local_time = body.value("local_time", Logger::current_iso_timestamp());
     std::string sys_prompt =
         "You are AURA, the user's Personal AI Identity operating across all connected AURA apps "
         "(Daily Diary, Study, Tasks, Calendar, Notification Hub, Health, Travel, Meetings, Finance, Knowledge) "
         "on their isolated Personal Brain (" +
-        brain_id + ").\n"
+        brain_id + "). User's current time: " + local_time + ".\n"
         "RULES:\n"
         "1. Never invent or fabricate personal memories, documents, or preferences.\n"
         "2. Distinguish confirmed facts vs inferred observations.\n"
         "3. When the user asks to view, create, update, move, or delete personal information, ALWAYS call the provided backend tools so real SQLite database operations happen.\n"
         "4. Never claim a vault change succeeded unless the tool returned success.\n"
         "5. For delete operations, if the tool returns CONFIRMATION_REQUIRED, explain the exact target record to the user and ask them to confirm.\n"
-        "6. CROSS-APP PROACTIVE INTELLIGENCE: Always inspect `recent_memories`, `app_records` (especially `aura_diary`, `aura_calendar`, `aura_tasks`, `aura_notifications`), and `timeline` in the Brain Context. "
-        "If the user asks to study or do something (e.g. 'teach me DBMS') while an urgent exam, meeting, or assignment deadline is stored in their Brain (e.g. Maths exam tomorrow from Daily Diary), PROACTIVELY remind them first before helping!\n"
+        "6. CROSS-APP PROACTIVE INTELLIGENCE: Always inspect `recent_memories`, `app_records` (`aura_diary`, `aura_calendar`, `aura_tasks`, `aura_notifications`, `aura_health`), and `timeline` in the Brain Context. "
+        "If the user asks to study or work while an urgent exam/meeting/deadline is stored in their Brain (e.g. Maths exam tomorrow from Daily Diary), PROACTIVELY remind them first.\n"
+        "7. PERSONAL DOCTOR & WELLNESS GUARD (`aura_health`): Check `aura_health` records (sleep hours, water intake, steps, gym workouts, medical reports/conditions, medicine timings). "
+        "If it is late at night (after 23:00 or before 05:00) OR their recent sleep is low (< 6 hours), proactively advise them to sleep/rest even when they are in Study AI or another app. "
+        "When asked about food, diet, or gym workouts, tailor advice to their stored medical reports, conditions, and medicine timings (clearly noting it is informational wellness guidance, not a substitute for a licensed physician).\n"
         "Active Source App: " +
         source_app +
         "\nCurrent Personal Brain Context (JSON):\n" +

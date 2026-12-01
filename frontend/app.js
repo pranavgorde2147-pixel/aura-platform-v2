@@ -184,7 +184,12 @@ async function sendBrainChat(msgText, previewOnly = false) {
   try {
     const res = await api('/api/brain/chat', {
       method: 'POST',
-      body: JSON.stringify({ message: msgText, conversation_id: state.conversationId, source_app: 'aura_home' }),
+      body: JSON.stringify({
+        message: msgText,
+        conversation_id: state.conversationId,
+        source_app: 'aura_home',
+        local_time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }),
+      }),
     });
     state.conversationId = res.conversation_id || state.conversationId;
     if (previewOnly) {
@@ -608,6 +613,77 @@ async function loadAppRecords() {
     `;
   }).join('') || '<div class="muted">No app records yet.</div>';
 }
+
+$('btn-health-log').onclick = async () => {
+  const hType = $('health-type').value;
+  const hVal = $('health-value').value.trim();
+  const hTime = $('health-time').value.trim();
+  if (!hVal) return;
+  const today = new Date().toISOString().slice(0, 10);
+  try {
+    await api('/api/apps/records', {
+      method: 'POST',
+      body: JSON.stringify({
+        app_id: 'aura_health',
+        record_type: hType,
+        title: `${hType.replace('_', ' ').toUpperCase()}: ${hVal}`,
+        category: 'Health',
+        summary: `${hType}: ${hVal}${hTime ? ' at ' + hTime : ''}`,
+        payload: {
+          metric_type: hType,
+          value: hVal,
+          due_date: today,
+          start_time: hTime || undefined,
+          status: 'logged',
+          details: `${hType}: ${hVal}${hTime ? ' @ ' + hTime : ''}`,
+        },
+      }),
+    });
+    if (hType === 'medicine') {
+      await api('/api/apps/records', {
+        method: 'POST',
+        body: JSON.stringify({
+          app_id: 'aura_notifications',
+          record_type: 'alert',
+          title: `Medicine Reminder: ${hVal}`,
+          category: 'Health',
+          summary: `Take ${hVal}${hTime ? ' at ' + hTime : ''}`,
+          payload: {
+            due_date: today,
+            start_time: hTime || '09:00',
+            priority: 'high',
+            status: 'unread',
+            source: 'aura_health',
+            details: `Medicine schedule: ${hVal}`,
+          },
+        }),
+      });
+    }
+    $('health-value').value = '';
+    $('health-time').value = '';
+    toast(hType === 'medicine' ? 'Medicine logged & Notification Hub alert created!' : 'Health record saved to Brain!');
+    await loadAppRecords();
+  } catch (err) { toast(err.message, true); }
+};
+
+$('btn-doctor-ask').onclick = async () => {
+  const q = $('doctor-question').value.trim();
+  if (!q) return;
+  $('doctor-reply').textContent = 'Consulting your Brain health & medical records...';
+  try {
+    const res = await api('/api/brain/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: q,
+        source_app: 'aura_health',
+        local_time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }),
+      }),
+    });
+    $('doctor-reply').textContent = res.reply;
+  } catch (err) {
+    $('doctor-reply').textContent = `Error: ${err.message}`;
+  }
+};
 
 $('btn-ingest-send').onclick = async () => {
   const text = $('ingest-text').value.trim();
