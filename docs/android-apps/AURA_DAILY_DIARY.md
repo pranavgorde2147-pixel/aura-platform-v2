@@ -1,19 +1,19 @@
-# AURA Daily Diary (`aura_diary`) — Android Studio Guide
+# AURA Daily Diary (`aura_diary` + Calendar) — Android Studio Guide
 
 ## Purpose
-Listens in 5-minute voice segments, converts audio to text on-device (then deletes raw audio files to save storage), and sends each completed **1-hour transcript batch** to AURA. Server 2 summarizes the hour, extracts key points, saves the hourly diary record, and auto-updates Calendar, Tasks, and Notification Hub. Also supports manual personal diary entries and a date-wise hourly calendar view.
+Listens in 5-minute voice segments, converts audio to text on-device (then deletes raw audio files to save storage), and sends each completed **1-hour transcript batch** to AURA. Server 2 summarizes the hour, extracts key points, saves the hourly diary record, and auto-updates Calendar, Tasks, and Notification Hub. Also includes a **built-in Calendar-wise Hourly View** and manual personal diary entry form.
 
 ## Key Server Capabilities Used
 - `GET /api/apps/aura_diary/dashboard` — Load diary records, alerts & permissions on startup
 - `POST /api/apps/ingest` — Send 1-hour `chunks[]` (5-min transcripts) for AI summarization & cross-app extraction
 - `POST /api/apps/records` — Save a manual personal diary entry
-- `GET /api/apps/records?app_id=aura_diary` — Fetch all hourly entries (filter client-side by `payload.due_date`)
+- `GET /api/apps/records` — Fetch `aura_diary` + `aura_calendar` records to render the **Calendar-wise Hourly View**
 - `PUT /api/apps/records/{id}` & `DELETE /api/apps/records/{id}` — Edit or delete an entry
 
 ## Android Implementation Blueprint
 1. **WorkManager 5-Min / 1-Hour Pipeline**:
-   - Record 5-minute audio → run Android `SpeechRecognizer` / Whisper API → append text chunk to `Room` DB → **delete `.m4a`/`.wav` file immediately**.
-   - Every 60 minutes, collect the 12 chunks for `hour_slot` (e.g. `"14:00-15:00"`) and call:
+   - Record 5-minute audio → transcribe to text → append to `Room` DB → **delete `.m4a`/`.wav` file immediately**.
+   - Every 60 minutes, collect the chunks for `hour_slot` (e.g. `"14:00-15:00"`) and call:
    ```http
    POST /api/apps/ingest
    Authorization: Bearer <JWT>
@@ -30,7 +30,7 @@ Listens in 5-minute voice segments, converts audio to text on-device (then delet
    }
    ```
 2. **Manual Personal Entry**:
-   ```http
+   ```json
    POST /api/apps/records
    {
      "app_id": "aura_diary",
@@ -47,4 +47,4 @@ Listens in 5-minute voice segments, converts audio to text on-device (then delet
      }
    }
    ```
-3. **Calendar-Wise Hourly View**: Group `records` by `payload.due_date` and sort by `payload.start_time` to render hour-by-hour cards with `payload.summary` and `payload.key_points`.
+3. **Built-in Calendar-Wise Hourly View**: Render a monthly `CalendarView` / Compose calendar grid. Tapping any `YYYY-MM-DD` date filters `aura_diary` and `aura_calendar` records by `payload.due_date` and sorts them by `payload.start_time` to show hour-by-hour summaries, key points, and events for that day.
