@@ -605,7 +605,8 @@ OpOutcome BrainManager::list_memories(const std::string& brain_id,
                                       const std::string& category,
                                       const std::string& memory_type,
                                       const std::string& source_app,
-                                      int limit) {
+                                      int limit,
+                                      bool exclude_special) {
   std::lock_guard<std::mutex> lock(mutex_for_brain(brain_id));
   BrainDb db(brain_db_path(brain_id).string());
   auto auth = open_verified_brain(brain_id, user_id, db);
@@ -636,6 +637,9 @@ OpOutcome BrainManager::list_memories(const std::string& brain_id,
   if (!source_app.empty()) {
     sql += "AND m.source_app = ? ";
     params.push_back(source_app);
+  }
+  if (exclude_special) {
+    sql += "AND lower(c.name) != 'specialvault' ";
   }
   sql += "ORDER BY m.updated_at DESC, m.id DESC LIMIT ?;";
   params.push_back(std::max(1, std::min(limit, 500)));
@@ -1381,7 +1385,8 @@ OpOutcome BrainManager::get_conversation_messages(const std::string& brain_id,
 
 OpOutcome BrainManager::list_documents(const std::string& brain_id,
                                        const std::string& user_id,
-                                       const std::string& category) {
+                                       const std::string& category,
+                                       bool exclude_special) {
   std::lock_guard<std::mutex> lock(mutex_for_brain(brain_id));
   BrainDb db(brain_db_path(brain_id).string());
   auto auth = open_verified_brain(brain_id, user_id, db);
@@ -1396,6 +1401,9 @@ OpOutcome BrainManager::list_documents(const std::string& brain_id,
   if (!category.empty()) {
     sql += "AND lower(c.name) = lower(?) ";
     params.push_back(category);
+  }
+  if (exclude_special) {
+    sql += "AND lower(c.name) != 'specialvault' ";
   }
   sql += "ORDER BY d.updated_at DESC, d.id DESC;";
   auto r = db.query(sql, params);
@@ -1517,16 +1525,22 @@ OpOutcome BrainManager::download_document(const std::string& brain_id,
                                           long long doc_id,
                                           std::string& out_bytes,
                                           std::string& out_mime,
-                                          std::string& out_filename) {
+                                          std::string& out_filename,
+                                          bool exclude_special) {
   std::lock_guard<std::mutex> lock(mutex_for_brain(brain_id));
   BrainDb db(brain_db_path(brain_id).string());
   auto auth = open_verified_brain(brain_id, user_id, db);
   if (!auth.ok) return auth;
 
   auto q = db.query(
-      "SELECT filename, mime_type, storage_rel_path FROM documents WHERE id = ? AND is_deleted = 0 LIMIT 1;",
+      "SELECT d.filename, d.mime_type, d.storage_rel_path, c.name AS category "
+      "FROM documents d JOIN memory_categories c ON c.id = d.category_id "
+      "WHERE d.id = ? AND d.is_deleted = 0 LIMIT 1;",
       {doc_id});
   if (!q.ok || q.rows.empty()) return make_fail(404, "DOCUMENT_NOT_FOUND", "Document not found");
+  if (exclude_special && q.rows[0].value("category", "") == "SpecialVault") {
+    return make_fail(403, "SPECIAL_VAULT_CORE_ONLY", "Special Document Vault is accessible only from AURA Core");
+  }
 
   std::string rel = q.rows[0].value("storage_rel_path", "");
   auto full = validator::safe_join_under_root(brain_dir(brain_id), rel);

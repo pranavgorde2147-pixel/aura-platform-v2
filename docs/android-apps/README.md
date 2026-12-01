@@ -13,13 +13,17 @@ implementation("androidx.security:security-crypto:1.1.0-alpha06")
 implementation("androidx.work:work-runtime-ktx:2.9.1")
 ```
 
-## 2. Shared Authentication & Auto-Bootstrap Flow
-1. **Login / Register** (`POST /api/auth/login` or `POST /api/auth/register`):
-   Store `data.token` (JWT) in `EncryptedSharedPreferences`.
-2. **Attach Bearer Header** on every request via an OkHttp `Interceptor`:
+## 2. Shared Authentication, Access Control & Auto-Bootstrap Flow
+1. **Account Creation (`POST /api/auth/register`) — AURA Core ONLY**:
+   - **Only AURA Core** (`client_app: "aura_core"` / `X-Aura-Client-App: aura_core`) is allowed to register new accounts and provision Brains. Any other app calling `/api/auth/register` receives `403 CORE_APP_REQUIRED`.
+   - All other 7 apps **only sign in** via `POST /api/auth/login` and store `data.token` (JWT) in `EncryptedSharedPreferences`.
+2. **Attach Required Headers** on every request via an OkHttp `Interceptor`:
    ```kotlin
-   requestBuilder.addHeader("Authorization", "Bearer $jwtToken")
+   requestBuilder
+       .addHeader("Authorization", "Bearer $jwtToken")
+       .addHeader("X-Aura-Client-App", APP_ID) // e.g. "aura_core", "aura_health", "aura_diary"
    ```
+   - **Vault & SpecialVault Isolation**: Sending `X-Aura-Client-App: <app_id>` scopes access so non-Core apps can **never** read or query `SpecialVault` (Aadhaar, PAN, land documents, etc. — enforced with `403 SPECIAL_VAULT_CORE_ONLY` and excluded from AI context). **Only AURA Core** has full cross-app vault control and `SpecialVault` access.
 3. **Auto-Bootstrap on App Launch** (`GET /api/apps/bootstrap`):
    Returns `user`, `brain` (`brain_id`, `ai_identity`), `ai_configured`, all registered `applications`, and all `endpoints`.
 4. **One-Call App Dashboard** (`GET /api/apps/{app_id}/dashboard`):

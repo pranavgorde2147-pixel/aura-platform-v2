@@ -11,7 +11,10 @@ class BrainClient {
  public:
   BrainClient(std::string server3_url, std::string internal_token);
 
-  HttpResponse get(const std::string& path, const std::string& user_id, const std::string& actor = "ai_runtime") const;
+  HttpResponse get(const std::string& path,
+                   const std::string& user_id,
+                   const std::string& actor = "ai_runtime",
+                   bool exclude_special = false) const;
   HttpResponse post_json(const std::string& path,
                          const std::string& user_id,
                          const nlohmann::json& body,
@@ -26,7 +29,8 @@ class BrainClient {
 
   nlohmann::json build_brain_context(const std::string& brain_id,
                                      const std::string& user_id,
-                                     const std::string& query_hint) const;
+                                     const std::string& query_hint,
+                                     bool include_special = false) const;
 
  private:
   std::string server3_url_;

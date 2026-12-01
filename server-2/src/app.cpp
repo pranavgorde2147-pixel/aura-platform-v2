@@ -78,6 +78,9 @@ void Server2App::setup_routes() {
         {"X-Aura-Actor", hdr(req, "X-Aura-Actor", "user")},
         {"X-Request-Id", hdr(req, "X-Request-Id")},
     };
+    if (req.has_header("X-Aura-Exclude-Special")) {
+      fwd_headers["X-Aura-Exclude-Special"] = req.get_header_value("X-Aura-Exclude-Special");
+    }
     if (req.has_header("Content-Type")) {
       fwd_headers["Content-Type"] = req.get_header_value("Content-Type");
     }
@@ -155,8 +158,9 @@ void Server2App::setup_routes() {
       return;
     }
 
-    // Construct real Personal Brain context from Server 3
-    auto brain_ctx = brain_client_.build_brain_context(brain_id, user_id, user_message);
+    // Construct real Personal Brain context from Server 3 (SpecialVault ONLY for AURA Core / Home)
+    bool include_special = (source_app == "aura_core" || source_app == "aura_home");
+    auto brain_ctx = brain_client_.build_brain_context(brain_id, user_id, user_message, include_special);
     std::string local_time = body.value("local_time", Logger::current_iso_timestamp());
     std::string sys_prompt =
         "You are AURA, the user's Personal AI Identity operating across all connected AURA apps "

@@ -20,8 +20,11 @@ std::map<std::string, std::string> BrainClient::headers(const std::string& user_
 
 HttpResponse BrainClient::get(const std::string& path,
                               const std::string& user_id,
-                              const std::string& actor) const {
-  return HttpClient::get(server3_url_ + path, headers(user_id, actor), 15000);
+                              const std::string& actor,
+                              bool exclude_special) const {
+  auto h = headers(user_id, actor);
+  if (exclude_special) h["X-Aura-Exclude-Special"] = "1";
+  return HttpClient::get(server3_url_ + path, h, 15000);
 }
 
 HttpResponse BrainClient::post_json(const std::string& path,
@@ -48,7 +51,8 @@ HttpResponse BrainClient::del(const std::string& path,
 
 nlohmann::json BrainClient::build_brain_context(const std::string& brain_id,
                                                 const std::string& user_id,
-                                                const std::string& query_hint) const {
+                                                const std::string& query_hint,
+                                                bool include_special) const {
   nlohmann::json ctx = nlohmann::json::object();
 
   auto summary = get("/internal/brains/" + brain_id + "/summary", user_id);
@@ -57,10 +61,10 @@ nlohmann::json BrainClient::build_brain_context(const std::string& brain_id,
   auto prefs = get("/internal/brains/" + brain_id + "/preferences", user_id);
   if (prefs.ok()) ctx["preferences"] = prefs.json_or_empty()["data"].value("preferences", nlohmann::json::array());
 
-  auto mems = get("/internal/brains/" + brain_id + "/memories?limit=25", user_id);
+  auto mems = get("/internal/brains/" + brain_id + "/memories?limit=25", user_id, "ai_runtime", !include_special);
   if (mems.ok()) ctx["recent_memories"] = mems.json_or_empty()["data"].value("memories", nlohmann::json::array());
 
-  auto docs = get("/internal/brains/" + brain_id + "/documents", user_id);
+  auto docs = get("/internal/brains/" + brain_id + "/documents", user_id, "ai_runtime", !include_special);
   if (docs.ok()) ctx["documents"] = docs.json_or_empty()["data"].value("documents", nlohmann::json::array());
 
   auto timeline = get("/internal/brains/" + brain_id + "/timeline?limit=12", user_id);

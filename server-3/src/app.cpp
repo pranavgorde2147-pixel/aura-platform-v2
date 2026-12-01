@@ -111,6 +111,7 @@ void Server3App::setup_routes() {
                 std::string mtype = req.has_param("memory_type") ? req.get_param_value("memory_type") : "";
                 std::string app = req.has_param("source_app") ? req.get_param_value("source_app") : "";
                 int limit = req.has_param("limit") ? std::stoi(req.get_param_value("limit")) : 100;
+                bool excl = hdr(req, "X-Aura-Exclude-Special", "0") == "1";
                 send_outcome(res,
                              manager_.list_memories(req.matches[1],
                                                     hdr(req, "X-Aura-User-Id"),
@@ -118,7 +119,8 @@ void Server3App::setup_routes() {
                                                     cat,
                                                     mtype,
                                                     app,
-                                                    limit));
+                                                    limit,
+                                                    excl));
               });
 
   server_.Post(R"(/internal/brains/([A-Za-z0-9_\-]+)/memories)",
@@ -300,7 +302,8 @@ void Server3App::setup_routes() {
               [this](const httplib::Request& req, httplib::Response& res) {
                 if (!authenticate_internal(req, res)) return;
                 std::string cat = req.has_param("category") ? req.get_param_value("category") : "";
-                send_outcome(res, manager_.list_documents(req.matches[1], hdr(req, "X-Aura-User-Id"), cat));
+                bool excl = hdr(req, "X-Aura-Exclude-Special", "0") == "1";
+                send_outcome(res, manager_.list_documents(req.matches[1], hdr(req, "X-Aura-User-Id"), cat, excl));
               });
 
   server_.Post(R"(/internal/brains/([A-Za-z0-9_\-]+)/documents)",
@@ -367,12 +370,14 @@ void Server3App::setup_routes() {
                 std::string bytes;
                 std::string mime;
                 std::string fname;
+                bool excl = hdr(req, "X-Aura-Exclude-Special", "0") == "1";
                 auto out = manager_.download_document(req.matches[1],
                                                       hdr(req, "X-Aura-User-Id"),
                                                       std::stoll(req.matches[2]),
                                                       bytes,
                                                       mime,
-                                                      fname);
+                                                      fname,
+                                                      excl);
                 if (!out.ok) {
                   send_outcome(res, out);
                   return;

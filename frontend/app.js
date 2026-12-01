@@ -71,6 +71,7 @@ $('auth-form').onsubmit = async (e) => {
           email,
           password,
           role: $('auth-admin').checked ? 'admin' : 'user',
+          client_app: 'aura_core',
         }),
       });
       toast(`Provisioned isolated Brain ${data.brain.brain_id}`);
@@ -388,6 +389,28 @@ async function loadDocuments() {
     </div>
   `).join('') || '<div class="muted">No files in your Vault yet.</div>';
 }
+
+$('special-upload-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const file = $('special-file').files[0];
+  if (!file) return;
+  const fd = new FormData();
+  fd.append('file', file);
+  fd.append('doc_label', $('special-label').value.trim());
+  fd.append('doc_details', $('special-details').value.trim());
+  try {
+    await api('/api/vault/special-documents', {
+      method: 'POST',
+      headers: { 'X-Aura-Client-App': 'aura_core' },
+      body: fd,
+    });
+    $('special-file').value = '';
+    $('special-label').value = '';
+    $('special-details').value = '';
+    toast('Saved to Special Document Vault (AURA Core Exclusive)');
+    await Promise.all([loadDocuments(), loadVersions()]);
+  } catch (err) { toast(err.message, true); }
+};
 
 window.moveDoc = async (id) => {
   const cat = prompt('New category name (e.g. Finance):');

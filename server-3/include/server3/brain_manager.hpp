@@ -50,7 +50,8 @@ class BrainManager {
                           const std::string& category,
                           const std::string& memory_type,
                           const std::string& source_app,
-                          int limit = 100);
+                          int limit = 100,
+                          bool exclude_special = false);
   OpOutcome create_memory(const std::string& brain_id,
                           const std::string& user_id,
                           const nlohmann::json& body,
@@ -126,7 +127,10 @@ class BrainManager {
                                       long long conversation_id);
 
   // Documents & File Storage
-  OpOutcome list_documents(const std::string& brain_id, const std::string& user_id, const std::string& category = "");
+  OpOutcome list_documents(const std::string& brain_id,
+                           const std::string& user_id,
+                           const std::string& category = "",
+                           bool exclude_special = false);
   OpOutcome upload_document(const std::string& brain_id,
                             const std::string& user_id,
                             const std::string& filename,
@@ -142,7 +146,8 @@ class BrainManager {
                               long long doc_id,
                               std::string& out_bytes,
                               std::string& out_mime,
-                              std::string& out_filename);
+                              std::string& out_filename,
+                              bool exclude_special = false);
   OpOutcome update_document(const std::string& brain_id,
                             const std::string& user_id,
                             long long doc_id,

@@ -133,8 +133,23 @@ void Server1App::proxy_to_server3(const httplib::Request& req,
                     "application/json");
     return;
   }
+  std::string client_app = req.has_header("X-Aura-Client-App") ? req.get_header_value("X-Aura-Client-App") : "";
+  bool is_non_core = !client_app.empty() && client_app != "aura_core" && client_app != "aura_home";
+  if (is_non_core) {
+    if (req.has_param("category")) {
+      std::string cat_l = req.get_param_value("category");
+      std::transform(cat_l.begin(), cat_l.end(), cat_l.begin(), ::tolower);
+      if (cat_l == "specialvault") {
+        res.status = 403;
+        res.set_content(make_error("SPECIAL_VAULT_CORE_ONLY", "Special Document Vault is accessible only from AURA Core").dump(),
+                        "application/json");
+        return;
+      }
+    }
+  }
   std::string url = cfg_.server3_url + s3_path + build_query_string(req);
   auto headers = internal_headers(ctx, actor);
+  if (is_non_core) headers["X-Aura-Exclude-Special"] = "1";
   if (!req.body.empty()) headers["Content-Type"] = "application/json";
   auto resp = HttpClient::request(method, url, req.body, headers, 20000);
   send_upstream(res, resp);
@@ -224,6 +239,18 @@ void Server1App::setup_routes() {
   // Auth: Register + Transactional Brain Provisioning
   server_.Post("/api/auth/register", [this](const httplib::Request& req, httplib::Response& res) {
     auto body = parse_body(req);
+    std::string client_app = req.has_header("X-Aura-Client-App")
+                                 ? req.get_header_value("X-Aura-Client-App")
+                                 : body.value("client_app", "aura_core");
+    if (client_app != "aura_core") {
+      res.status = 403;
+      res.set_content(
+          make_error("CORE_APP_REQUIRED",
+                     "Account creation is only permitted from AURA Core. Other apps must sign in with an existing account.")
+              .dump(),
+          "application/json");
+      return;
+    }
     std::string email = body.value("email", "");
     std::string password = body.value("password", "");
     std::string full_name = body.value("full_name", "");
@@ -563,10 +590,20 @@ void Server1App::setup_routes() {
   server_.Post("/api/vault/documents", [this](const httplib::Request& req, httplib::Response& res) {
     auto ctx = authenticate_request(req, res);
     if (!ctx) return;
+    std::string client_app = req.has_header("X-Aura-Client-App") ? req.get_header_value("X-Aura-Client-App") : "";
+    bool is_non_core = !client_app.empty() && client_app != "aura_core" && client_app != "aura_home";
     if (req.is_multipart_form_data() && req.has_file("file")) {
       auto file = req.get_file_value("file");
       std::string media_type = req.has_file("media_type") ? req.get_file_value("media_type").content : "documents";
       std::string cat = req.has_file("category") ? req.get_file_value("category").content : "General";
+      std::string cat_l = cat;
+      std::transform(cat_l.begin(), cat_l.end(), cat_l.begin(), ::tolower);
+      if (is_non_core && cat_l == "specialvault") {
+        res.status = 403;
+        res.set_content(make_error("SPECIAL_VAULT_CORE_ONLY", "Special Document Vault is accessible only from AURA Core").dump(),
+                        "application/json");
+        return;
+      }
       std::string source_app = req.has_file("source_app") ? req.get_file_value("source_app").content : "aura_vault";
       nlohmann::json payload = {
           {"filename", file.filename},
@@ -620,6 +657,79 @@ void Server1App::setup_routes() {
     if (!ctx) return;
     proxy_to_server3(req, res, *ctx, "DELETE",
                      "/internal/brains/" + ctx->brain_id + "/documents/" + req.matches[1].str());
+  });
+
+  // Special Document Vault (AURA Core ONLY: Aadhaar, PAN, Land Docs, Passports)
+  server_.Post("/api/vault/special-documents", [this](const httplib::Request& req, httplib::Response& res) {
+    auto ctx = authenticate_request(req, res);
+    if (!ctx) return;
+    std::string client_app = req.has_header("X-Aura-Client-App") ? req.get_header_value("X-Aura-Client-App") : "aura_core";
+    if (client_app != "aura_core" && client_app != "aura_home") {
+      res.status = 403;
+      res.set_content(make_error("SPECIAL_VAULT_CORE_ONLY", "Special Document Vault is accessible only from AURA Core").dump(),
+                      "application/json");
+      return;
+    }
+
+    std::string filename = "special_doc.bin";
+    std::string media_type = "images";
+    std::string mime_type = "application/octet-stream";
+    std::string content_b64;
+    std::string doc_label;
+    std::string doc_details;
+
+    if (req.is_multipart_form_data() && req.has_file("file")) {
+      auto file = req.get_file_value("file");
+      filename = file.filename;
+      mime_type = file.content_type;
+      media_type = (mime_type.rfind("image/", 0) == 0) ? "images" : "documents";
+      content_b64 = crypto::base64_encode(reinterpret_cast<const unsigned char*>(file.content.data()), file.content.size());
+      doc_label = req.has_file("doc_label") ? req.get_file_value("doc_label").content : filename;
+      doc_details = req.has_file("doc_details") ? req.get_file_value("doc_details").content : "";
+    } else {
+      auto body = parse_body(req);
+      filename = body.value("filename", "special_doc.txt");
+      mime_type = body.value("mime_type", "text/plain");
+      media_type = body.value("media_type", "documents");
+      content_b64 = body.value("content_base64", "");
+      if (content_b64.empty() && body.contains("content")) {
+        std::string raw = body.value("content", "");
+        content_b64 = crypto::base64_encode(reinterpret_cast<const unsigned char*>(raw.data()), raw.size());
+      }
+      doc_label = body.value("doc_label", filename);
+      doc_details = body.value("doc_details", "");
+    }
+
+    auto doc_resp = HttpClient::post_json(
+        cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/documents",
+        {{"filename", filename},
+         {"media_type", media_type},
+         {"mime_type", mime_type},
+         {"category", "SpecialVault"},
+         {"source_app", "aura_core"},
+         {"content_base64", content_b64}},
+        internal_headers(*ctx, "aura_core"),
+        30000);
+    if (!doc_resp.ok()) {
+      send_upstream(res, doc_resp);
+      return;
+    }
+
+    if (!doc_details.empty() || !doc_label.empty()) {
+      HttpClient::post_json(
+          cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/memories",
+          {{"title", "Special Document: " + doc_label},
+           {"content", doc_details.empty() ? ("Stored special document file: " + filename) : doc_details},
+           {"category", "SpecialVault"},
+           {"memory_type", "structured"},
+           {"source_app", "aura_core"},
+           {"importance", 10}},
+          internal_headers(*ctx, "aura_core"),
+          15000);
+    }
+
+    res.status = 201;
+    res.set_content(doc_resp.body, "application/json");
   });
 
   server_.Get("/api/vault/versions", [this](const httplib::Request& req, httplib::Response& res) {
