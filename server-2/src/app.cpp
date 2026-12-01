@@ -370,14 +370,15 @@ void Server2App::setup_routes() {
       return;
     }
 
+    std::string today = Logger::current_iso_timestamp().substr(0, 10);
     std::string sys_prompt =
-        "You are AURA's Autonomous Cross-App Brain Extractor for source app '" + source_app + "'.\n"
-        "Analyze the incoming daily conversation/event text and AUTOMATICALLY persist all relevant items using tools:\n"
+        "You are AURA's Autonomous Cross-App Brain Extractor for source app '" + source_app + "'. Today's date (UTC): " + today + ".\n"
+        "Analyze the incoming daily conversation/event text and AUTOMATICALLY persist structured items using tools:\n"
         "1. Call `create_memory` to store a concise episodic/long_term summary.\n"
-        "2. For any meeting, exam, or scheduled event -> call `create_app_record` with app_id='aura_calendar', record_type='event', category='Calendar'.\n"
-        "3. For any assignment, homework, or action item -> call `create_app_record` with app_id='aura_tasks', record_type='task', category='Tasks'.\n"
-        "4. For EVERY urgent reminder (exams, meetings, assignments) -> ALSO call `create_app_record` with app_id='aura_notifications', record_type='alert', category='General'.\n"
-        "Execute all needed tool calls, then return a short summary of what was updated.";
+        "2. For any meeting, exam, or scheduled event -> call `create_app_record` with app_id='aura_calendar', record_type='event', category='Calendar', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high|medium|low', status:'scheduled', details:'...'}.\n"
+        "3. For any assignment, homework, or action item -> call `create_app_record` with app_id='aura_tasks', record_type='task', category='Tasks', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high|medium|low', status:'pending', details:'...'}.\n"
+        "4. For EVERY urgent reminder (exams, meetings, assignments) -> ALSO call `create_app_record` with app_id='aura_notifications', record_type='alert', category='General', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high', status:'unread', source:'" + source_app + "', details:'...'}.\n"
+        "Always compute exact YYYY-MM-DD dates relative to today (" + today + "). Execute all needed tool calls, then return a short summary.";
 
     std::vector<ChatMessage> history = {
         {"system", sys_prompt, "", "", {}},
@@ -410,6 +411,104 @@ void Server2App::setup_routes() {
 
     res.status = 200;
     res.set_content(make_ok({{"summary", summary}, {"tool_executions", executed_tools}}).dump(),
+                    "application/json");
+  });
+
+  // Autonomous Schedule Planner (Next Day / Next Month Framing)
+  server_.Post("/internal/ai/plan-schedule", [this](const httplib::Request& req, httplib::Response& res) {
+    if (!authenticate_internal(req, res)) return;
+    std::string user_id = hdr(req, "X-Aura-User-Id");
+    std::string brain_id = hdr(req, "X-Aura-Brain-Id");
+    if (user_id.empty() || !validator::is_valid_brain_id(brain_id)) {
+      res.status = 400;
+      res.set_content(make_error("MISSING_BRAIN_CONTEXT", "Authenticated user_id and brain_id required").dump(),
+                      "application/json");
+      return;
+    }
+
+    auto body = parse_body(req);
+    std::string horizon = body.value("horizon", "tomorrow");  // "tomorrow" or "next_month"
+    std::string focus_goal = body.value("goal", "");
+
+    nlohmann::json prov_json = body.value("provider_config", nlohmann::json::object());
+    ProviderConfig pcfg;
+    pcfg.provider = prov_json.value("provider", cfg_.default_ai_provider);
+    pcfg.model = prov_json.value("model", cfg_.default_ai_model);
+    pcfg.base_url = prov_json.value("base_url", "");
+    if (pcfg.base_url.empty()) {
+      if (pcfg.provider == "gemini") pcfg.base_url = cfg_.gemini_base_url;
+      else if (pcfg.provider == "anthropic") pcfg.base_url = cfg_.anthropic_base_url;
+      else if (pcfg.provider == "groq") pcfg.base_url = "https://api.groq.com/openai/v1";
+      else pcfg.base_url = cfg_.openai_base_url;
+    }
+    if (pcfg.provider == "groq" && (pcfg.model.empty() || pcfg.model == cfg_.default_ai_model)) {
+      if (prov_json.value("model", "").empty()) pcfg.model = "llama-3.3-70b-versatile";
+    }
+    if (prov_json.contains("encrypted_api_key") && !prov_json.value("encrypted_api_key", "").empty()) {
+      auto dec = crypto::decrypt_aes256_gcm(prov_json.value("encrypted_api_key", ""), cfg_.master_key);
+      if (dec) pcfg.api_key = *dec;
+    } else if (prov_json.contains("api_key")) {
+      pcfg.api_key = prov_json.value("api_key", "");
+    }
+    if (pcfg.api_key.empty()) {
+      res.status = 400;
+      res.set_content(
+          make_error("AI_PROVIDER_NOT_CONFIGURED",
+                     "Configure an external AI provider key in AI Settings to run the schedule planner.")
+              .dump(),
+          "application/json");
+      return;
+    }
+
+    auto brain_ctx = brain_client_.build_brain_context(brain_id, user_id, "schedule " + horizon);
+    std::string today = Logger::current_iso_timestamp().substr(0, 10);
+    std::string sys_prompt =
+        "You are AURA's Autonomous Schedule Architect. Today's date (UTC): " + today + ".\n"
+        "Inspect the user's Brain Context (exams, assignments, meetings, preferences, goals) and frame a structured " +
+        (horizon == "next_month" ? std::string("NEXT MONTH milestone & study/work schedule (4-6 key dates across the next 30 days)")
+                                 : std::string("TOMORROW time-blocked daily schedule (3-5 prioritized tasks & calendar blocks)")) +
+        ".\nFor each planned item, call `create_app_record`:\n"
+        "- Time-blocked sessions -> app_id='aura_calendar', record_type='event', category='Calendar', payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high|medium|low', status:'scheduled', details:'...'}.\n"
+        "- Actionable tasks -> app_id='aura_tasks', record_type='task', category='Tasks', payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high|medium|low', status:'pending', details:'...'}.\n"
+        "- Key schedule summary alert -> app_id='aura_notifications', record_type='alert', category='General', payload={due_date:'YYYY-MM-DD', priority:'medium', status:'unread', details:'...'}.\n"
+        "Current Personal Brain Context (JSON):\n" +
+        brain_ctx.dump();
+
+    std::vector<ChatMessage> history = {
+        {"system", sys_prompt, "", "", {}},
+        {"user",
+         "Frame my " + horizon + " schedule." + (focus_goal.empty() ? "" : " Focus goal: " + focus_goal),
+         "",
+         "",
+         {}},
+    };
+    auto provider = create_provider(pcfg.provider);
+    auto schemas = build_aura_tool_schemas();
+    nlohmann::json executed_tools = nlohmann::json::array();
+    std::string summary;
+
+    for (int step = 0; step < 6; ++step) {
+      auto p_res = provider->chat(pcfg, history, schemas);
+      if (!p_res.ok) {
+        res.status = p_res.http_status;
+        res.set_content(make_error(p_res.error_code, p_res.error_message).dump(), "application/json");
+        return;
+      }
+      if (p_res.tool_calls.empty()) {
+        summary = p_res.assistant_text;
+        break;
+      }
+      history.push_back({"assistant", p_res.assistant_text, "", "", p_res.tool_calls});
+      for (const auto& tc : p_res.tool_calls) {
+        auto t_res = tool_executor_.execute(user_id, brain_id, "Autonomous " + horizon + " planner",
+                                            tc.name, tc.arguments);
+        executed_tools.push_back({{"tool", tc.name}, {"arguments", tc.arguments}, {"ok", t_res.ok}});
+        history.push_back({"tool", nlohmann::json{{"ok", t_res.ok}, {"data", t_res.output}}.dump(), tc.id, tc.name, {}});
+      }
+    }
+
+    res.status = 200;
+    res.set_content(make_ok({{"horizon", horizon}, {"summary", summary}, {"tool_executions", executed_tools}}).dump(),
                     "application/json");
   });
 }

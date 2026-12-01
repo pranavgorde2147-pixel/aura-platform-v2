@@ -232,6 +232,31 @@ void Server3App::setup_routes() {
                                                          body.value("user_request", "")));
                });
 
+  server_.Put(R"(/internal/brains/([A-Za-z0-9_\-]+)/app-records/(\d+))",
+              [this](const httplib::Request& req, httplib::Response& res) {
+                if (!authenticate_internal(req, res)) return;
+                auto body = parse_body(req);
+                send_outcome(res,
+                             manager_.update_app_record(req.matches[1],
+                                                        hdr(req, "X-Aura-User-Id"),
+                                                        std::stoll(req.matches[2]),
+                                                        body,
+                                                        hdr(req, "X-Aura-Actor", "app"),
+                                                        body.value("user_request", "")));
+              });
+
+  server_.Delete(R"(/internal/brains/([A-Za-z0-9_\-]+)/app-records/(\d+))",
+                 [this](const httplib::Request& req, httplib::Response& res) {
+                   if (!authenticate_internal(req, res)) return;
+                   std::string user_req = req.has_param("user_request") ? req.get_param_value("user_request") : "";
+                   send_outcome(res,
+                                manager_.delete_app_record(req.matches[1],
+                                                           hdr(req, "X-Aura-User-Id"),
+                                                           std::stoll(req.matches[2]),
+                                                           hdr(req, "X-Aura-Actor", "app"),
+                                                           user_req));
+                 });
+
   // Timeline & Conversations
   server_.Get(R"(/internal/brains/([A-Za-z0-9_\-]+)/timeline)",
               [this](const httplib::Request& req, httplib::Response& res) {

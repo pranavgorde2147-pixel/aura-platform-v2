@@ -472,23 +472,141 @@ async function loadApps() {
   `).join('');
 }
 
+const calState = {
+  year: new Date().getFullYear(),
+  month: new Date().getMonth(),
+  selectedDate: new Date().toISOString().slice(0, 10),
+  records: [],
+};
+
+function parsePayload(r) {
+  try { return JSON.parse(r.payload_json || '{}'); } catch { return {}; }
+}
+
+function renderCalendar() {
+  const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  $('cal-month-label').textContent = `${names[calState.month]} ${calState.year}`;
+  const firstDay = new Date(calState.year, calState.month, 1).getDay();
+  const daysInMonth = new Date(calState.year, calState.month + 1, 0).getDate();
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  const byDate = {};
+  for (const r of calState.records) {
+    const p = parsePayload(r);
+    if (p.due_date) {
+      byDate[p.due_date] = byDate[p.due_date] || [];
+      byDate[p.due_date].push({ ...r, payload: p });
+    }
+  }
+
+  let html = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="cal-head">${d}</div>`).join('');
+  for (let i = 0; i < firstDay; i++) html += '<div></div>';
+  for (let day = 1; day <= daysInMonth; day++) {
+    const m = String(calState.month + 1).padStart(2, '0');
+    const dd = String(day).padStart(2, '0');
+    const dateStr = `${calState.year}-${m}-${dd}`;
+    const items = byDate[dateStr] || [];
+    const cls = ['cal-day', dateStr === todayStr ? 'today' : '', dateStr === calState.selectedDate ? 'selected' : ''].join(' ');
+    html += `<div class="${cls}" onclick="selectCalDay('${dateStr}')">
+      <span>${day}</span>
+      ${items.length ? `<span class="cal-dot">${items.length} item${items.length > 1 ? 's' : ''}</span>` : ''}
+    </div>`;
+  }
+  $('cal-grid').innerHTML = html;
+
+  const dayItems = byDate[calState.selectedDate] || [];
+  $('cal-day-agenda').innerHTML = dayItems.length
+    ? `<strong>Agenda for ${calState.selectedDate}:</strong><br/>` + dayItems.map((x) =>
+        `&bull; [${escapeHtml(x.app_id)}] <strong>${escapeHtml(x.title)}</strong> ${x.payload.start_time ? '@ ' + escapeHtml(x.payload.start_time) : ''} (${escapeHtml(x.payload.status || 'scheduled')})`
+      ).join('<br/>')
+    : `No scheduled events or tasks for ${calState.selectedDate}.`;
+}
+
+window.selectCalDay = (dateStr) => {
+  calState.selectedDate = dateStr;
+  renderCalendar();
+};
+
+$('cal-prev').onclick = () => {
+  calState.month--;
+  if (calState.month < 0) { calState.month = 11; calState.year--; }
+  renderCalendar();
+};
+
+$('cal-next').onclick = () => {
+  calState.month++;
+  if (calState.month > 11) { calState.month = 0; calState.year++; }
+  renderCalendar();
+};
+
+async function runPlanner(horizon) {
+  $('cal-day-agenda').textContent = `AURA AI is framing your ${horizon} schedule...`;
+  try {
+    const res = await api('/api/apps/plan-schedule', {
+      method: 'POST',
+      body: JSON.stringify({ horizon, goal: $('plan-goal').value.trim() }),
+    });
+    toast(`Framed ${horizon} schedule (${(res.tool_executions || []).length} items created)!`);
+    await loadAppRecords();
+    $('cal-day-agenda').textContent = res.summary || 'Schedule updated in Dynamic Calendar, Tasks & Notification Hub.';
+  } catch (err) {
+    $('cal-day-agenda').textContent = `Error: ${err.message}`;
+    toast(err.message, true);
+  }
+}
+
+$('btn-plan-tomorrow').onclick = () => runPlanner('tomorrow');
+$('btn-plan-month').onclick = () => runPlanner('next_month');
+
+window.completeAppRecord = async (id) => {
+  try {
+    await api(`/api/apps/records/${id}`, { method: 'PUT', body: JSON.stringify({ status: 'completed' }) });
+    toast('Marked completed');
+    await loadAppRecords();
+  } catch (err) { toast(err.message, true); }
+};
+
+window.deleteAppRecord = async (id) => {
+  try {
+    await api(`/api/apps/records/${id}`, { method: 'DELETE' });
+    toast('Removed record');
+    await loadAppRecords();
+  } catch (err) { toast(err.message, true); }
+};
+
 async function loadAppRecords() {
   const data = await api('/api/apps/records');
   const records = data.records || [];
-  const notifs = records.filter((r) => r.app_id === 'aura_notifications');
-  $('notification-hub-list').innerHTML = notifs.map((r) => `
-    <div class="record-item">
-      <div class="record-head"><strong>${escapeHtml(r.title)}</strong><span class="pill">ALERT</span></div>
-      <div class="muted">${escapeHtml(r.payload_json)}</div>
-    </div>
-  `).join('') || '<div class="muted">No automated alerts yet.</div>';
+  calState.records = records;
+  renderCalendar();
 
-  $('app-records-list').innerHTML = records.map((r) => `
-    <div class="record-item">
-      <div class="record-head"><strong>${escapeHtml(r.title)}</strong><span class="pill subtle">${escapeHtml(r.app_id)}</span></div>
-      <div class="muted">${escapeHtml(r.payload_json)}</div>
-    </div>
-  `).join('') || '<div class="muted">No app records yet.</div>';
+  const notifs = records.filter((r) => r.app_id === 'aura_notifications' || r.app_id === 'aura_tasks');
+  $('notification-hub-list').innerHTML = notifs.map((r) => {
+    const p = parsePayload(r);
+    return `
+      <div class="record-item">
+        <div class="record-head">
+          <strong>${escapeHtml(r.title)}</strong>
+          <span class="pill">${escapeHtml((p.priority || 'normal').toUpperCase())} &bull; ${escapeHtml(p.status || 'pending')}</span>
+        </div>
+        <div class="muted">${p.due_date ? `Due: <code>${escapeHtml(p.due_date)}</code> ${escapeHtml(p.start_time || '')} &bull; ` : ''}${escapeHtml(p.details || r.payload_json)}</div>
+        <div class="btn-group" style="margin-top:8px;">
+          <button class="btn-secondary" onclick="completeAppRecord(${r.id})">Mark Done</button>
+          <button class="btn-ghost" onclick="deleteAppRecord(${r.id})">Dismiss</button>
+        </div>
+      </div>
+    `;
+  }).join('') || '<div class="muted">No automated alerts or tasks yet.</div>';
+
+  $('app-records-list').innerHTML = records.map((r) => {
+    const p = parsePayload(r);
+    return `
+      <div class="record-item">
+        <div class="record-head"><strong>${escapeHtml(r.title)}</strong><span class="pill subtle">${escapeHtml(r.app_id)} &bull; ${escapeHtml(p.due_date || r.record_type)}</span></div>
+        <div class="muted">${escapeHtml(r.payload_json)}</div>
+      </div>
+    `;
+  }).join('') || '<div class="muted">No app records yet.</div>';
 }
 
 $('btn-ingest-send').onclick = async () => {

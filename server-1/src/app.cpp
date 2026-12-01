@@ -844,6 +844,35 @@ void Server1App::setup_routes() {
     proxy_to_server3(req, res, *ctx, "POST", "/internal/brains/" + ctx->brain_id + "/app-records", app_id);
   });
 
+  server_.Put(R"(/api/apps/records/(\d+))", [this](const httplib::Request& req, httplib::Response& res) {
+    auto ctx = authenticate_request(req, res);
+    if (!ctx) return;
+    proxy_to_server3(req, res, *ctx, "PUT",
+                     "/internal/brains/" + ctx->brain_id + "/app-records/" + req.matches[1].str());
+  });
+
+  server_.Delete(R"(/api/apps/records/(\d+))", [this](const httplib::Request& req, httplib::Response& res) {
+    auto ctx = authenticate_request(req, res);
+    if (!ctx) return;
+    proxy_to_server3(req, res, *ctx, "DELETE",
+                     "/internal/brains/" + ctx->brain_id + "/app-records/" + req.matches[1].str());
+  });
+
+  server_.Post("/api/apps/plan-schedule", [this](const httplib::Request& req, httplib::Response& res) {
+    auto ctx = authenticate_request(req, res);
+    if (!ctx) return;
+    auto body = parse_body(req);
+    nlohmann::json prov_cfg = nlohmann::json::object();
+    auto q = db_.query(
+        "SELECT provider, model, base_url, encrypted_api_key FROM ai_provider_configs WHERE user_id = $1 LIMIT 1;",
+        {ctx->user_id});
+    if (q.ok && !q.rows.empty()) prov_cfg = q.rows[0];
+    body["provider_config"] = prov_cfg;
+    auto s2 = HttpClient::post_json(
+        cfg_.server2_url + "/internal/ai/plan-schedule", body, internal_headers(*ctx, "aura_planner"), 60000);
+    send_upstream(res, s2);
+  });
+
   // Cross-App Automatic AI Ingestion (e.g. 24/7 Daily Diary -> Calendar, Tasks, Notification Hub)
   server_.Post("/api/apps/ingest", [this](const httplib::Request& req, httplib::Response& res) {
     auto ctx = authenticate_request(req, res);

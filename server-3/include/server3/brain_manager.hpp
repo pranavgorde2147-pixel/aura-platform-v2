@@ -98,6 +98,17 @@ class BrainManager {
                               const nlohmann::json& body,
                               const std::string& actor,
                               const std::string& user_request = "");
+  OpOutcome update_app_record(const std::string& brain_id,
+                              const std::string& user_id,
+                              long long record_id,
+                              const nlohmann::json& body,
+                              const std::string& actor,
+                              const std::string& user_request = "");
+  OpOutcome delete_app_record(const std::string& brain_id,
+                              const std::string& user_id,
+                              long long record_id,
+                              const std::string& actor,
+                              const std::string& user_request = "");
 
   // Timeline & Conversations
   OpOutcome get_timeline(const std::string& brain_id, const std::string& user_id, int limit = 100);

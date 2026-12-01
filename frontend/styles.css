@@ -184,6 +184,21 @@ th { background: #0e1420; color: var(--accent-2); position: sticky; top: 0; }
   border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); z-index: 999;
 }
 
+.cal-grid {
+  display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-bottom: 12px;
+}
+.cal-head {
+  text-align: center; font-size: 0.75rem; color: var(--muted); padding: 4px 0; font-weight: 600;
+}
+.cal-day {
+  background: #0e1420; border: 1px solid var(--border); border-radius: 8px; padding: 6px;
+  min-height: 48px; cursor: pointer; font-size: 0.82rem; display: flex; flex-direction: column; justify-content: space-between;
+}
+.cal-day:hover { border-color: var(--accent); }
+.cal-day.today { border-color: var(--accent-2); }
+.cal-day.selected { background: rgba(91, 140, 255, 0.22); border-color: var(--accent); }
+.cal-dot { font-size: 0.7rem; color: var(--accent-2); font-weight: 600; }
+
 @media (max-width: 960px) {
   .app-shell { grid-template-columns: 1fr; }
   .two-col, .brain-layout { grid-template-columns: 1fr; }

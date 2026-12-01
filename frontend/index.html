@@ -267,13 +267,30 @@
         </div>
         <div class="two-col">
           <div class="card">
-            <h3>Notification Hub (Auto-Updated Alerts)</h3>
-            <div id="notification-hub-list" class="record-list"></div>
+            <div class="card-header-row">
+              <h3>Dynamic Calendar &amp; Schedule Planner</h3>
+              <div class="btn-group">
+                <button id="cal-prev" class="btn-ghost" type="button">&larr;</button>
+                <span id="cal-month-label" class="pill subtle">--</span>
+                <button id="cal-next" class="btn-ghost" type="button">&rarr;</button>
+              </div>
+            </div>
+            <div class="filter-row">
+              <input id="plan-goal" type="text" placeholder="Optional focus goal (e.g. prepare for Maths & DBMS)" />
+              <button id="btn-plan-tomorrow" class="btn-primary" type="button">Frame Tomorrow</button>
+              <button id="btn-plan-month" class="btn-secondary" type="button">Plan Next Month</button>
+            </div>
+            <div id="cal-grid" class="cal-grid"></div>
+            <div id="cal-day-agenda" class="chat-preview muted">Click any day on the calendar to inspect scheduled events &amp; tasks.</div>
           </div>
           <div class="card">
-            <h3>All Application Structured Records</h3>
-            <div id="app-records-list" class="record-list"></div>
+            <h3>Notification Hub (Auto-Updated Alerts &amp; Tasks)</h3>
+            <div id="notification-hub-list" class="record-list"></div>
           </div>
+        </div>
+        <div class="card">
+          <h3>All Application Structured Records</h3>
+          <div id="app-records-list" class="record-list"></div>
         </div>
       </section>
 

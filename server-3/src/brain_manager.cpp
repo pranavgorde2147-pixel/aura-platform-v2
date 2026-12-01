@@ -1165,6 +1165,133 @@ OpOutcome BrainManager::create_app_record(const std::string& brain_id,
   return make_success({{"record", created_rec}}, 201);
 }
 
+OpOutcome BrainManager::update_app_record(const std::string& brain_id,
+                                          const std::string& user_id,
+                                          long long record_id,
+                                          const nlohmann::json& body,
+                                          const std::string& actor,
+                                          const std::string& user_request) {
+  std::lock_guard<std::mutex> lock(mutex_for_brain(brain_id));
+  BrainDb db(brain_db_path(brain_id).string());
+  auto auth = open_verified_brain(brain_id, user_id, db);
+  if (!auth.ok) return auth;
+
+  nlohmann::json before_row;
+  nlohmann::json after_row;
+  std::string err;
+  int status_on_err = 500;
+  bool ok = db.with_transaction([&](std::string& tx_err) {
+    auto existing = db.query("SELECT * FROM application_records WHERE id = ? AND is_deleted = 0 LIMIT 1;",
+                             {record_id});
+    if (!existing.ok || existing.rows.empty()) {
+      status_on_err = 404;
+      tx_err = "Application record not found";
+      return false;
+    }
+    before_row = existing.rows[0];
+    std::string new_title = body.value("title", before_row.value("title", ""));
+    nlohmann::json cur_payload = nlohmann::json::parse(before_row.value("payload_json", "{}"), nullptr, false);
+    if (cur_payload.is_discarded() || !cur_payload.is_object()) cur_payload = nlohmann::json::object();
+    if (body.contains("payload") && body["payload"].is_object()) {
+      for (auto it = body["payload"].begin(); it != body["payload"].end(); ++it) {
+        cur_payload[it.key()] = it.value();
+      }
+    }
+    if (body.contains("status")) cur_payload["status"] = body["status"];
+    if (body.contains("due_date")) cur_payload["due_date"] = body["due_date"];
+    if (body.contains("start_time")) cur_payload["start_time"] = body["start_time"];
+    if (body.contains("priority")) cur_payload["priority"] = body["priority"];
+
+    const std::string sql =
+        "UPDATE application_records SET title = ?, payload_json = ?, "
+        "updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ? AND is_deleted = 0;";
+    auto upd = db.execute(sql, {new_title, cur_payload.dump(), record_id});
+    if (!upd.ok || upd.changes == 0) {
+      tx_err = upd.error.empty() ? "Update failed" : upd.error;
+      return false;
+    }
+    auto verify = db.query("SELECT * FROM application_records WHERE id = ? LIMIT 1;", {record_id});
+    if (!verify.ok || verify.rows.empty()) {
+      tx_err = "Post-update verification failed";
+      return false;
+    }
+    after_row = verify.rows[0];
+    insert_ai_op_and_audit(db,
+                           user_id,
+                           brain_id,
+                           user_request,
+                           "update_app_record",
+                           "UPDATE",
+                           "application_records",
+                           std::to_string(record_id),
+                           sql,
+                           upd.changes,
+                           before_row,
+                           after_row,
+                           "verified",
+                           "Updated application record id=" + std::to_string(record_id),
+                           "success",
+                           actor);
+    return true;
+  }, &err);
+
+  if (!ok) return make_fail(status_on_err, "UPDATE_APP_RECORD_FAILED", err);
+  return make_success({{"record", after_row}});
+}
+
+OpOutcome BrainManager::delete_app_record(const std::string& brain_id,
+                                          const std::string& user_id,
+                                          long long record_id,
+                                          const std::string& actor,
+                                          const std::string& user_request) {
+  std::lock_guard<std::mutex> lock(mutex_for_brain(brain_id));
+  BrainDb db(brain_db_path(brain_id).string());
+  auto auth = open_verified_brain(brain_id, user_id, db);
+  if (!auth.ok) return auth;
+
+  nlohmann::json before_row;
+  std::string err;
+  int status_on_err = 500;
+  bool ok = db.with_transaction([&](std::string& tx_err) {
+    auto existing = db.query("SELECT * FROM application_records WHERE id = ? AND is_deleted = 0 LIMIT 1;",
+                             {record_id});
+    if (!existing.ok || existing.rows.empty()) {
+      status_on_err = 404;
+      tx_err = "Application record not found";
+      return false;
+    }
+    before_row = existing.rows[0];
+    const std::string sql =
+        "UPDATE application_records SET is_deleted = 1, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') "
+        "WHERE id = ? AND is_deleted = 0;";
+    auto del = db.execute(sql, {record_id});
+    if (!del.ok || del.changes == 0) {
+      tx_err = del.error;
+      return false;
+    }
+    insert_ai_op_and_audit(db,
+                           user_id,
+                           brain_id,
+                           user_request,
+                           "delete_app_record",
+                           "DELETE",
+                           "application_records",
+                           std::to_string(record_id),
+                           sql,
+                           del.changes,
+                           before_row,
+                           {{"id", record_id}, {"is_deleted", 1}},
+                           "verified",
+                           "Deleted application record id=" + std::to_string(record_id),
+                           "success",
+                           actor);
+    return true;
+  }, &err);
+
+  if (!ok) return make_fail(status_on_err, "DELETE_APP_RECORD_FAILED", err);
+  return make_success({{"deleted_id", record_id}, {"verified", true}});
+}
+
 OpOutcome BrainManager::get_timeline(const std::string& brain_id, const std::string& user_id, int limit) {
   std::lock_guard<std::mutex> lock(mutex_for_brain(brain_id));
   BrainDb db(brain_db_path(brain_id).string());
