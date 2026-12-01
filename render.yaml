@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: aura-server-1-core
+    runtime: docker
+    dockerfilePath: ./server-1/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: AURA_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: aura-platform-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: INTERNAL_SERVICE_TOKEN
+        sync: false
+      - key: AURA_MASTER_KEY
+        generateValue: true
+      - key: SERVER_2_URL
+        sync: false
+      - key: SERVER_3_URL
+        sync: false
+
+databases:
+  - name: aura-platform-db
+    plan: free
+    databaseName: aura_platform
+    user: aura

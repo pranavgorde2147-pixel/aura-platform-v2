@@ -1,0 +1,12 @@
+build/
+cmake-build-*/
+data/
+brains/
+platform/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local
+*.log
+.DS_Store

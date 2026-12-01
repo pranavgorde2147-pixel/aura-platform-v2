@@ -1,0 +1,637 @@
+const state = {
+  token: localStorage.getItem('aura_token') || '',
+  user: null,
+  brain: null,
+  isRegister: false,
+  conversationId: 0,
+  pendingConfirmToken: '',
+  inspectedBrainId: '',
+};
+
+const $ = (id) => document.getElementById(id);
+
+function toast(msg, isErr = false) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.style.borderColor = isErr ? '#ef5350' : '#5b8cff';
+  el.classList.remove('hidden');
+  setTimeout(() => el.classList.add('hidden'), 3600);
+}
+
+async function api(path, opts = {}) {
+  const headers = opts.headers ? { ...opts.headers } : {};
+  if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
+  if (!(opts.body instanceof FormData) && opts.body && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const res = await fetch(path, { ...opts, headers });
+  const json = await res.json().catch(() => ({ ok: false, error: { message: `HTTP ${res.status}` } }));
+  if (!res.ok || !json.ok) {
+    throw new Error(json?.error?.message || `Request failed (${res.status})`);
+  }
+  return json.data;
+}
+
+function escapeHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+// Auth
+$('tab-login').onclick = () => {
+  state.isRegister = false;
+  $('tab-login').classList.add('active');
+  $('tab-register').classList.remove('active');
+  $('register-fields').classList.add('hidden');
+  $('auth-submit').textContent = 'Sign In to AURA';
+};
+
+$('tab-register').onclick = () => {
+  state.isRegister = true;
+  $('tab-register').classList.add('active');
+  $('tab-login').classList.remove('active');
+  $('register-fields').classList.remove('hidden');
+  $('auth-submit').textContent = 'Create Account & Provision Brain';
+};
+
+$('auth-form').onsubmit = async (e) => {
+  e.preventDefault();
+  $('auth-error').classList.add('hidden');
+  try {
+    const email = $('auth-email').value.trim();
+    const password = $('auth-password').value;
+    let data;
+    if (state.isRegister) {
+      data = await api('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          full_name: $('auth-name').value.trim(),
+          email,
+          password,
+          role: $('auth-admin').checked ? 'admin' : 'user',
+        }),
+      });
+      toast(`Provisioned isolated Brain ${data.brain.brain_id}`);
+    } else {
+      data = await api('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      });
+    }
+    state.token = data.token;
+    localStorage.setItem('aura_token', state.token);
+    await bootApp();
+  } catch (err) {
+    $('auth-error').textContent = err.message;
+    $('auth-error').classList.remove('hidden');
+  }
+};
+
+$('btn-logout').onclick = () => {
+  state.token = '';
+  localStorage.removeItem('aura_token');
+  $('app-shell').classList.add('hidden');
+  $('auth-view').classList.remove('hidden');
+};
+
+// Navigation
+const viewMeta = {
+  home: ['AURA Home', 'Apps are doors. The Personal Brain is the destination.'],
+  brain: ['Personal Brain', 'Conversational AI, Memory Explorer, Preferences & Knowledge Graph'],
+  vault: ['My Vault', 'Manage private documents, categories, backups & version recovery'],
+  apps: ['Applications', 'Connected AURA applications sharing one permission-controlled Brain'],
+  inspector: ['Database Inspector (DBMS Demo)', 'Inspect isolated user Brain SQLite schemas, records & live executed SQL'],
+  settings: ['AI Settings', 'External AI provider configuration (AES-256-GCM encrypted)'],
+  account: ['Account & Security', 'Ownership verification, export & explicit Brain deletion'],
+};
+
+document.querySelectorAll('.nav-btn').forEach((btn) => {
+  btn.onclick = () => switchView(btn.dataset.view);
+});
+
+async function switchView(name) {
+  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+  document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
+  const [title, sub] = viewMeta[name] || ['AURA', ''];
+  $('view-title').textContent = title;
+  $('view-subtitle').textContent = sub;
+
+  if (name === 'home') await loadHome();
+  else if (name === 'brain') await Promise.all([loadMemories(), loadPreferences(), loadRelationships()]);
+  else if (name === 'vault') await Promise.all([loadDocuments(), loadVersions()]);
+  else if (name === 'apps') await Promise.all([loadApps(), loadAppRecords()]);
+  else if (name === 'inspector') await loadInspector();
+  else if (name === 'settings') await loadAiSettings();
+  else if (name === 'account') await loadAccount();
+}
+
+async function bootApp() {
+  try {
+    const me = await api('/api/auth/me');
+    state.user = me.user;
+    state.brain = me.brain;
+    state.inspectedBrainId = me.brain.brain_id;
+    $('auth-view').classList.add('hidden');
+    $('app-shell').classList.remove('hidden');
+    $('nav-brain-id').textContent = me.brain.brain_id;
+    $('nav-user-info').textContent = `${me.user.full_name} (${me.user.role})`;
+    $('badge-ai-identity').textContent = `AI: ${me.brain.ai_identity}`;
+    await switchView('home');
+  } catch {
+    $('app-shell').classList.add('hidden');
+    $('auth-view').classList.remove('hidden');
+  }
+}
+
+async function loadHome() {
+  const [sum, tl, apps] = await Promise.all([
+    api('/api/brain/summary'),
+    api('/api/brain/timeline?limit=8'),
+    api('/api/apps'),
+  ]);
+  const kb = (sum.db_size_bytes / 1024).toFixed(1);
+  $('badge-db-size').textContent = `brain.db: ${kb} KB`;
+  $('home-stats').innerHTML = [
+    ['Memories', sum.counts.memories],
+    ['Preferences', sum.counts.preferences],
+    ['Documents', sum.counts.documents],
+    ['App Records', sum.counts.application_records],
+    ['SQLite DB Size', `${kb} KB`],
+  ].map(([k, v]) => `<div class="stat-box"><div class="muted">${k}</div><div class="stat-val">${v}</div></div>`).join('');
+
+  $('home-timeline').innerHTML = (tl.timeline || []).map((e) => `
+    <div class="record-item">
+      <div class="record-head"><strong>${escapeHtml(e.title)}</strong><span class="pill subtle">${escapeHtml(e.source_app)}</span></div>
+      <div class="muted">${escapeHtml(e.description)}</div>
+      <div class="muted" style="font-size:0.75rem;margin-top:4px;">${escapeHtml(e.event_time)}</div>
+    </div>
+  `).join('') || '<div class="muted">No timeline events yet.</div>';
+
+  $('home-apps').innerHTML = (apps.applications || []).map((a) => `
+    <div class="app-chip">
+      <strong>${escapeHtml(a.name)}</strong>
+      <div class="muted" style="font-size:0.82rem;margin-top:4px;">${escapeHtml(a.description)}</div>
+    </div>
+  `).join('');
+}
+
+// Chat
+async function sendBrainChat(msgText, previewOnly = false) {
+  if (!msgText) return;
+  if (!previewOnly) appendChatBubble('user', msgText);
+  try {
+    const res = await api('/api/brain/chat', {
+      method: 'POST',
+      body: JSON.stringify({ message: msgText, conversation_id: state.conversationId, source_app: 'aura_home' }),
+    });
+    state.conversationId = res.conversation_id || state.conversationId;
+    if (previewOnly) {
+      $('home-chat-result').textContent = res.reply;
+    } else {
+      appendChatBubble('assistant', res.reply, res.tool_executions || []);
+    }
+    if (res.pending_confirmation && res.pending_confirmation.confirmation_token) {
+      state.pendingConfirmToken = res.pending_confirmation.confirmation_token;
+      $('pending-confirm-text').textContent = res.pending_confirmation.message;
+      $('pending-confirm-box').classList.remove('hidden');
+    }
+    await Promise.all([loadMemories(), loadPreferences()]);
+  } catch (err) {
+    if (previewOnly) $('home-chat-result').textContent = `Error: ${err.message}`;
+    else appendChatBubble('assistant', `Error: ${err.message}`);
+  }
+}
+
+function appendChatBubble(role, text, tools = []) {
+  const box = $('chat-messages');
+  const div = document.createElement('div');
+  div.className = `msg ${role}`;
+  div.textContent = text;
+  if (tools.length > 0) {
+    const t = document.createElement('div');
+    t.className = 'msg-tools';
+    t.textContent = 'Tools: ' + tools.map((x) => `${x.tool}(${x.ok ? 'verified' : x.confirmation_required ? 'confirm' : 'err'})`).join(', ');
+    div.appendChild(t);
+  }
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+}
+
+$('home-chat-send').onclick = () => sendBrainChat($('home-chat-input').value.trim(), true);
+$('brain-chat-send').onclick = () => {
+  const val = $('brain-chat-input').value.trim();
+  $('brain-chat-input').value = '';
+  sendBrainChat(val, false);
+};
+
+$('btn-confirm-yes').onclick = async () => {
+  if (!state.pendingConfirmToken) return;
+  try {
+    await api('/api/brain/chat/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ confirmation_token: state.pendingConfirmToken }),
+    });
+    toast('Deletion confirmed, executed, and verified in SQLite');
+    appendChatBubble('assistant', 'Confirmed and verified: record deleted from your Brain database.');
+    state.pendingConfirmToken = '';
+    $('pending-confirm-box').classList.add('hidden');
+    await Promise.all([loadMemories(), loadPreferences()]);
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
+
+$('btn-confirm-no').onclick = () => {
+  state.pendingConfirmToken = '';
+  $('pending-confirm-box').classList.add('hidden');
+  appendChatBubble('assistant', 'Deletion cancelled. No changes were made.');
+};
+
+// Memories & Preferences
+$('btn-new-memory').onclick = () => $('memory-form').classList.toggle('hidden');
+$('btn-save-memory').onclick = async () => {
+  try {
+    await api('/api/brain/memories', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: $('mem-title').value.trim(),
+        content: $('mem-content').value.trim(),
+        category: $('mem-category').value.trim() || 'General',
+        memory_type: $('mem-type').value,
+      }),
+    });
+    $('mem-title').value = '';
+    $('mem-content').value = '';
+    $('memory-form').classList.add('hidden');
+    toast('Memory saved & verified');
+    await loadMemories();
+  } catch (err) { toast(err.message, true); }
+};
+
+$('btn-mem-search').onclick = loadMemories;
+async function loadMemories() {
+  const q = encodeURIComponent($('mem-search').value.trim());
+  const t = encodeURIComponent($('mem-type-filter').value);
+  const data = await api(`/api/brain/memories?q=${q}&memory_type=${t}`);
+  $('memories-list').innerHTML = (data.memories || []).map((m) => `
+    <div class="record-item">
+      <div class="record-head">
+        <span class="record-title">#${m.id} ${escapeHtml(m.title)}</span>
+        <span class="pill subtle">${escapeHtml(m.category)} &bull; ${escapeHtml(m.memory_type)}</span>
+      </div>
+      <div>${escapeHtml(m.content)}</div>
+      <div class="filter-row" style="margin-top:8px;margin-bottom:0;">
+        <span class="muted" style="font-size:0.78rem;">Source: ${escapeHtml(m.source_app)} &bull; v${m.version}</span>
+        <button class="btn-ghost" onclick="editMemoryPrompt(${m.id}, '${escapeHtml(m.content).replace(/'/g, "\\'")}')">Edit</button>
+        <button class="btn-danger" onclick="deleteMemory(${m.id})">Delete</button>
+      </div>
+    </div>
+  `).join('') || '<div class="muted">No memories found.</div>';
+}
+
+window.editMemoryPrompt = async (id, oldContent) => {
+  const next = prompt('Edit memory content:', oldContent);
+  if (next === null) return;
+  try {
+    await api(`/api/brain/memories/${id}`, { method: 'PUT', body: JSON.stringify({ content: next }) });
+    toast('Memory updated');
+    await loadMemories();
+  } catch (err) { toast(err.message, true); }
+};
+
+window.deleteMemory = async (id) => {
+  if (!confirm(`Delete memory #${id}?`)) return;
+  try {
+    await api(`/api/brain/memories/${id}`, { method: 'DELETE' });
+    toast('Memory deleted');
+    await loadMemories();
+  } catch (err) { toast(err.message, true); }
+};
+
+$('btn-add-pref').onclick = () => $('pref-form').classList.toggle('hidden');
+$('btn-save-pref').onclick = async () => {
+  try {
+    await api('/api/brain/preferences', {
+      method: 'POST',
+      body: JSON.stringify({
+        preference_key: $('pref-key').value.trim(),
+        preference_value: $('pref-val').value.trim(),
+        category: $('pref-cat').value.trim() || 'General',
+      }),
+    });
+    $('pref-form').classList.add('hidden');
+    toast('Preference saved');
+    await loadPreferences();
+  } catch (err) { toast(err.message, true); }
+};
+
+async function loadPreferences() {
+  const data = await api('/api/brain/preferences');
+  $('preferences-list').innerHTML = (data.preferences || []).map((p) => `
+    <div class="record-item">
+      <div class="record-head">
+        <strong>${escapeHtml(p.preference_key)}</strong>
+        <span class="pill subtle">${escapeHtml(p.category)}</span>
+      </div>
+      <div>Value: <code>${escapeHtml(p.preference_value)}</code></div>
+    </div>
+  `).join('') || '<div class="muted">No preferences stored.</div>';
+}
+
+async function loadRelationships() {
+  const data = await api('/api/brain/relationships');
+  $('relationships-list').innerHTML = (data.relationships || []).map((r) => `
+    <div class="record-item">
+      <strong>${escapeHtml(r.source_title)}</strong> &mdash;[${escapeHtml(r.relation_type)}]&rarr; <strong>${escapeHtml(r.target_title)}</strong>
+    </div>
+  `).join('') || '<div class="muted">No linked knowledge relationships yet.</div>';
+}
+
+// Vault Documents
+$('upload-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const file = $('upload-file').files[0];
+  if (!file) return;
+  const fd = new FormData();
+  fd.append('file', file);
+  fd.append('category', $('upload-category').value.trim() || 'General');
+  fd.append('media_type', $('upload-media-type').value);
+  try {
+    await api('/api/vault/documents', { method: 'POST', body: fd });
+    $('upload-file').value = '';
+    toast('File uploaded to isolated Brain storage');
+    await Promise.all([loadDocuments(), loadVersions()]);
+  } catch (err) { toast(err.message, true); }
+};
+
+async function loadDocuments() {
+  const data = await api('/api/vault/documents');
+  $('documents-list').innerHTML = (data.documents || []).map((d) => `
+    <div class="record-item">
+      <div class="record-head">
+        <strong>#${d.id} ${escapeHtml(d.filename)}</strong>
+        <span class="pill subtle">${escapeHtml(d.category)} &bull; ${d.size_bytes} B</span>
+      </div>
+      <div class="muted">Path: <code>${escapeHtml(d.storage_rel_path)}</code></div>
+      <div class="btn-group" style="margin-top:8px;">
+        <a class="btn-secondary" href="/api/vault/documents/${d.id}/download?token=${encodeURIComponent(state.token)}" target="_blank">Download</a>
+        <button class="btn-ghost" onclick="moveDoc(${d.id})">Move/Rename</button>
+        <button class="btn-danger" onclick="deleteDoc(${d.id})">Delete</button>
+      </div>
+    </div>
+  `).join('') || '<div class="muted">No files in your Vault yet.</div>';
+}
+
+window.moveDoc = async (id) => {
+  const cat = prompt('New category name (e.g. Finance):');
+  if (!cat) return;
+  try {
+    await api(`/api/vault/documents/${id}`, { method: 'PUT', body: JSON.stringify({ category: cat }) });
+    toast('Document category updated');
+    await loadDocuments();
+  } catch (err) { toast(err.message, true); }
+};
+
+window.deleteDoc = async (id) => {
+  if (!confirm(`Delete document #${id}?`)) return;
+  try {
+    await api(`/api/vault/documents/${id}`, { method: 'DELETE' });
+    toast('Document deleted');
+    await loadDocuments();
+  } catch (err) { toast(err.message, true); }
+};
+
+async function loadVersions() {
+  const data = await api('/api/vault/versions');
+  $('versions-list').innerHTML = (data.versions || []).map((v) => `
+    <div class="record-item">
+      <div class="record-head">
+        <strong>${escapeHtml(v.target_table)} #${v.target_record_id} (v${v.version_number})</strong>
+        <button class="btn-secondary" onclick="restoreVersion(${v.id})">Restore</button>
+      </div>
+      <div class="muted">Changed by ${escapeHtml(v.changed_by)} at ${escapeHtml(v.created_at)}</div>
+    </div>
+  `).join('') || '<div class="muted">No version history yet.</div>';
+}
+
+window.restoreVersion = async (vid) => {
+  try {
+    await api(`/api/vault/versions/${vid}/restore`, { method: 'POST' });
+    toast('Restored version snapshot');
+    await Promise.all([loadMemories(), loadPreferences(), loadVersions()]);
+  } catch (err) { toast(err.message, true); }
+};
+
+$('btn-vault-export').onclick = async () => {
+  const data = await api('/api/vault/export', { method: 'POST' });
+  const blob = new Blob([JSON.stringify(data.bundle, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = data.export_file || 'aura_vault_export.json';
+  a.click();
+  toast('Vault exported');
+};
+
+$('btn-vault-backup').onclick = async () => {
+  const data = await api('/api/vault/backup', { method: 'POST' });
+  toast(`SQLite backup created: ${data.backup_file}`);
+};
+
+// Applications
+$('app-record-form').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await api('/api/apps/records', {
+      method: 'POST',
+      body: JSON.stringify({
+        app_id: $('app-select').value,
+        record_type: 'entry',
+        title: $('app-rec-title').value.trim(),
+        category: $('app-rec-cat').value.trim() || 'General',
+        summary: $('app-rec-summary').value.trim(),
+        payload: { summary: $('app-rec-summary').value.trim() },
+      }),
+    });
+    $('app-rec-title').value = '';
+    $('app-rec-summary').value = '';
+    toast('App record contributed to Personal Brain & Timeline');
+    await loadAppRecords();
+  } catch (err) { toast(err.message, true); }
+};
+
+async function loadApps() {
+  const data = await api('/api/apps');
+  $('apps-registry-list').innerHTML = (data.applications || []).map((a) => `
+    <div class="record-item">
+      <div class="record-head"><strong>${escapeHtml(a.name)}</strong><span class="pill subtle">${escapeHtml(a.category)}</span></div>
+      <div class="muted">${escapeHtml(a.description)}</div>
+    </div>
+  `).join('');
+}
+
+async function loadAppRecords() {
+  const data = await api('/api/apps/records');
+  $('app-records-list').innerHTML = (data.records || []).map((r) => `
+    <div class="record-item">
+      <div class="record-head"><strong>${escapeHtml(r.title)}</strong><span class="pill subtle">${escapeHtml(r.app_id)}</span></div>
+      <div class="muted">${escapeHtml(r.payload_json)}</div>
+    </div>
+  `).join('') || '<div class="muted">No app records yet.</div>';
+}
+
+// Database Inspector (DBMS Demonstration Mode)
+$('btn-refresh-inspector').onclick = loadInspector;
+$('btn-refresh-activity').onclick = () => loadInspectorActivity(state.inspectedBrainId);
+
+async function loadInspector() {
+  if (state.user?.role === 'admin') {
+    $('inspector-admin-panel').classList.remove('hidden');
+    const brains = await api('/api/inspector/brains');
+    $('inspector-brains-list').innerHTML = `
+      <table>
+        <thead><tr><th>Brain ID</th><th>Owner</th><th>Directory</th><th>DB Size</th><th>Memories</th><th>Action</th></tr></thead>
+        <tbody>
+          ${(brains.brains || []).map((b) => `
+            <tr>
+              <td><code>${escapeHtml(b.brain_id)}</code></td>
+              <td>${escapeHtml(b.profile?.display_name || '--')} (${escapeHtml(b.profile?.owner_user_id || '--')})</td>
+              <td><code>${escapeHtml(b.directory)}</code></td>
+              <td>${b.db_size_bytes} B</td>
+              <td>${b.memory_count ?? 0}</td>
+              <td><button class="btn-secondary" onclick="inspectBrain('${escapeHtml(b.brain_id)}')">Inspect</button></td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    `;
+  } else {
+    $('inspector-admin-panel').classList.add('hidden');
+  }
+  await inspectBrain(state.inspectedBrainId || state.brain.brain_id);
+}
+
+window.inspectBrain = async (brainId) => {
+  state.inspectedBrainId = brainId;
+  $('inspector-active-brain').textContent = brainId;
+  const prefix = state.user?.role === 'admin' ? `/api/inspector/brains/${brainId}` : '/api/inspector/my-brain';
+  const tdata = await api(`${prefix}/tables`);
+  $('inspector-tables-list').innerHTML = (tdata.tables || []).map((t) => `
+    <div class="record-item">
+      <div class="record-head">
+        <strong>${escapeHtml(t.name)}</strong>
+        <button class="btn-secondary" onclick="inspectTable('${escapeHtml(t.name)}')">${t.row_count} rows &rarr;</button>
+      </div>
+      <div class="muted" style="font-size:0.78rem;">
+        Cols: ${t.columns.map((c) => `${c.name}${c.pk ? '(PK)' : ''}`).join(', ')}
+        ${t.foreign_keys.length ? ' | FKs: ' + t.foreign_keys.map((f) => `${f.from}->${f.table}`).join(', ') : ''}
+      </div>
+    </div>
+  `).join('');
+  await loadInspectorActivity(brainId);
+};
+
+window.inspectTable = async (tableName) => {
+  const brainId = state.inspectedBrainId || state.brain.brain_id;
+  const prefix = state.user?.role === 'admin' ? `/api/inspector/brains/${brainId}` : '/api/inspector/my-brain';
+  const data = await api(`${prefix}/tables/${tableName}`);
+  $('inspector-table-title').textContent = `Table: ${tableName} (${data.total_rows} rows)`;
+  $('inspector-schema-meta').textContent = data.columns.map((c) => `${c.name}:${c.type}${c.pk ? '[PK]' : ''}`).join('  |  ');
+  if (!data.rows || data.rows.length === 0) {
+    $('inspector-table-rows').innerHTML = '<div class="muted">Table is empty.</div>';
+    return;
+  }
+  const cols = data.columns.map((c) => c.name);
+  $('inspector-table-rows').innerHTML = `
+    <table>
+      <thead><tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
+      <tbody>
+        ${data.rows.map((r) => `<tr>${cols.map((c) => `<td>${escapeHtml(r[c])}</td>`).join('')}</tr>`).join('')}
+      </tbody>
+    </table>
+  `;
+};
+
+async function loadInspectorActivity(brainId) {
+  const prefix = state.user?.role === 'admin' ? `/api/inspector/brains/${brainId}` : '/api/inspector/my-brain';
+  const data = await api(`${prefix}/activity`);
+  $('inspector-activity-list').innerHTML = (data.ai_operations || []).map((op) => `
+    <div class="record-item">
+      <div class="record-head">
+        <strong>#${op.id} ${escapeHtml(op.operation_type)} &bull; ${escapeHtml(op.target_table)} (rec: ${escapeHtml(op.target_record_id || '-')})</strong>
+        <span class="pill">${escapeHtml(op.verification_status)} (${op.affected_rows} rows)</span>
+      </div>
+      <div class="muted">Request: "${escapeHtml(op.user_request)}" &bull; Tool: <code>${escapeHtml(op.tool_name)}</code></div>
+      <div class="sql-block">${escapeHtml(op.executed_sql)}</div>
+      <div class="muted" style="font-size:0.78rem;">Verification: ${escapeHtml(op.verification_detail)} | ${escapeHtml(op.created_at)}</div>
+    </div>
+  `).join('') || '<div class="muted">No AI/SQL operations recorded yet.</div>';
+}
+
+// Settings & Account
+const providerDefaults = {
+  openai: 'gpt-4o-mini',
+  groq: 'llama-3.3-70b-versatile',
+  gemini: 'gemini-2.0-flash',
+  anthropic: 'claude-3-5-sonnet-latest',
+  openai_compatible: 'gpt-4o-mini',
+};
+
+$('ai-provider').onchange = () => {
+  const p = $('ai-provider').value;
+  $('ai-model').value = providerDefaults[p] || 'gpt-4o-mini';
+  if (p !== 'openai_compatible') $('ai-base-url').value = '';
+};
+
+async function loadAiSettings() {
+  const s = await api('/api/settings/ai-provider');
+  $('ai-provider').value = s.provider || 'openai';
+  $('ai-model').value = s.model || 'gpt-4o-mini';
+  $('ai-base-url').value = s.base_url || '';
+  $('ai-key-status').textContent = s.configured ? 'Status: Encrypted API key stored' : 'Status: No API key configured';
+}
+
+$('ai-settings-form').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    const res = await api('/api/settings/ai-provider', {
+      method: 'PUT',
+      body: JSON.stringify({
+        provider: $('ai-provider').value,
+        model: $('ai-model').value.trim(),
+        base_url: $('ai-base-url').value.trim(),
+        api_key: $('ai-api-key').value.trim(),
+      }),
+    });
+    $('ai-api-key').value = '';
+    $('ai-key-status').textContent = res.configured ? 'Status: Encrypted API key stored' : 'Status: Saved without key';
+    toast('AI provider configuration encrypted & saved');
+  } catch (err) { toast(err.message, true); }
+};
+
+async function loadAccount() {
+  const sum = await api('/api/brain/summary');
+  $('account-details').innerHTML = `
+    <div class="record-item"><strong>User ID:</strong> <code>${escapeHtml(state.user.user_id)}</code></div>
+    <div class="record-item"><strong>Email:</strong> ${escapeHtml(state.user.email)}</div>
+    <div class="record-item"><strong>Role:</strong> ${escapeHtml(state.user.role)}</div>
+    <div class="record-item"><strong>Brain ID:</strong> <code>${escapeHtml(state.brain.brain_id)}</code></div>
+    <div class="record-item"><strong>Brain Directory:</strong> <code>${escapeHtml(sum.directory)}</code></div>
+  `;
+}
+
+$('btn-delete-brain').onclick = async () => {
+  const phrase = $('delete-brain-phrase').value.trim();
+  try {
+    await api('/api/account/brain', {
+      method: 'DELETE',
+      body: JSON.stringify({ confirm_phrase: phrase }),
+    });
+    toast('Brain and user account permanently deleted');
+    $('btn-logout').click();
+  } catch (err) { toast(err.message, true); }
+};
+
+if (state.token) bootApp();

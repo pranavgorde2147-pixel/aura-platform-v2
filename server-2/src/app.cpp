@@ -1,0 +1,317 @@
+#include "server2/app.hpp"
+
+#include "aura/crypto.hpp"
+#include "aura/logger.hpp"
+#include "aura/models.hpp"
+#include "aura/validator.hpp"
+#include "server2/ai_provider.hpp"
+
+namespace aura::server2 {
+
+namespace {
+nlohmann::json parse_body(const httplib::Request& req) {
+  if (req.body.empty()) return nlohmann::json::object();
+  auto j = nlohmann::json::parse(req.body, nullptr, false);
+  return j.is_discarded() ? nlohmann::json::object() : j;
+}
+
+std::string hdr(const httplib::Request& req, const char* key, const std::string& fallback = "") {
+  if (req.has_header(key)) return req.get_header_value(key);
+  return fallback;
+}
+}  // namespace
+
+Server2App::Server2App(const Config& cfg)
+    : cfg_(cfg),
+      brain_client_(cfg.server3_url, cfg.internal_service_token),
+      tool_executor_(brain_client_) {}
+
+bool Server2App::authenticate_internal(const httplib::Request& req, httplib::Response& res) {
+  if (!req.has_header("X-Internal-Token") ||
+      !crypto::constant_time_equals(req.get_header_value("X-Internal-Token"),
+                                    cfg_.internal_service_token)) {
+    res.status = 401;
+    res.set_content(make_error("UNAUTHORIZED_INTERNAL", "Invalid internal service token").dump(),
+                    "application/json");
+    return false;
+  }
+  return true;
+}
+
+void Server2App::setup_routes() {
+  server_.Get("/health", [](const httplib::Request&, httplib::Response& res) {
+    res.status = 200;
+    res.set_content(
+        make_ok({{"service", "aura-server-2"},
+                 {"status", "healthy"},
+                 {"local_llm", false},
+                 {"inference_mode", "external_provider_api_only"}})
+            .dump(),
+        "application/json");
+  });
+
+  server_.Get("/ready", [this](const httplib::Request&, httplib::Response& res) {
+    auto r = HttpClient::get(cfg_.server3_url + "/health", {}, 3000);
+    bool ok = r.ok();
+    res.status = ok ? 200 : 503;
+    res.set_content(make_ok({{"service", "aura-server-2"}, {"ready", ok}}).dump(), "application/json");
+  });
+
+  // Single-tunnel authenticated gateway to Server 3 (for Render -> Laptop single-tunnel mode)
+  auto forward_to_server3 = [this](const httplib::Request& req, httplib::Response& res) {
+    if (!authenticate_internal(req, res)) return;
+    std::string target = cfg_.server3_url + req.path;
+    if (!req.params.empty()) {
+      target += "?";
+      bool first = true;
+      for (const auto& [k, v] : req.params) {
+        if (!first) target += "&";
+        target += k + "=" + v;
+        first = false;
+      }
+    }
+    std::map<std::string, std::string> fwd_headers = {
+        {"X-Internal-Token", cfg_.internal_service_token},
+        {"X-Aura-User-Id", hdr(req, "X-Aura-User-Id")},
+        {"X-Aura-Brain-Id", hdr(req, "X-Aura-Brain-Id")},
+        {"X-Aura-Role", hdr(req, "X-Aura-Role")},
+        {"X-Aura-Actor", hdr(req, "X-Aura-Actor", "user")},
+        {"X-Request-Id", hdr(req, "X-Request-Id")},
+    };
+    if (req.has_header("Content-Type")) {
+      fwd_headers["Content-Type"] = req.get_header_value("Content-Type");
+    }
+    auto upstream = HttpClient::request(req.method, target, req.body, fwd_headers, 30000);
+    if (!upstream.error_message.empty()) {
+      res.status = 502;
+      res.set_content(
+          make_error("SERVER3_UNREACHABLE", "Server 3 connection failed: " + upstream.error_message).dump(),
+          "application/json");
+      return;
+    }
+    res.status = static_cast<int>(upstream.status_code);
+    auto cd = upstream.headers.find("content-disposition");
+    if (cd != upstream.headers.end()) res.set_header("Content-Disposition", cd->second);
+    auto ct = upstream.headers.find("content-type");
+    res.set_content(upstream.body, ct != upstream.headers.end() ? ct->second : "application/json");
+  };
+
+  server_.Get(R"(/internal/(brains|inspector)/.*)", forward_to_server3);
+  server_.Post(R"(/internal/(brains|inspector)/.*)", forward_to_server3);
+  server_.Put(R"(/internal/(brains|inspector)/.*)", forward_to_server3);
+  server_.Delete(R"(/internal/(brains|inspector)/.*)", forward_to_server3);
+
+  // Main Personal Brain Chat + AI Tool Orchestration
+  server_.Post("/internal/ai/chat", [this](const httplib::Request& req, httplib::Response& res) {
+    if (!authenticate_internal(req, res)) return;
+    std::string user_id = hdr(req, "X-Aura-User-Id");
+    std::string brain_id = hdr(req, "X-Aura-Brain-Id");
+    if (user_id.empty() || !validator::is_valid_brain_id(brain_id)) {
+      res.status = 400;
+      res.set_content(make_error("MISSING_BRAIN_CONTEXT", "Authenticated user_id and brain_id required").dump(),
+                      "application/json");
+      return;
+    }
+
+    auto body = parse_body(req);
+    std::string user_message = body.value("message", "");
+    std::string source_app = body.value("source_app", "aura_home");
+    long long conversation_id = body.value("conversation_id", 0LL);
+    if (user_message.empty()) {
+      res.status = 400;
+      res.set_content(make_error("EMPTY_MESSAGE", "message is required").dump(), "application/json");
+      return;
+    }
+
+    // Resolve external AI provider config (never local LLM!)
+    nlohmann::json prov_json = body.value("provider_config", nlohmann::json::object());
+    ProviderConfig pcfg;
+    pcfg.provider = prov_json.value("provider", cfg_.default_ai_provider);
+    pcfg.model = prov_json.value("model", cfg_.default_ai_model);
+    pcfg.base_url = prov_json.value("base_url", "");
+    if (pcfg.base_url.empty()) {
+      if (pcfg.provider == "gemini") pcfg.base_url = cfg_.gemini_base_url;
+      else if (pcfg.provider == "anthropic") pcfg.base_url = cfg_.anthropic_base_url;
+      else if (pcfg.provider == "groq") pcfg.base_url = "https://api.groq.com/openai/v1";
+      else pcfg.base_url = cfg_.openai_base_url;
+    }
+    if (pcfg.provider == "groq" && (pcfg.model.empty() || pcfg.model == cfg_.default_ai_model)) {
+      if (prov_json.value("model", "").empty()) pcfg.model = "llama-3.3-70b-versatile";
+    }
+    if (prov_json.contains("encrypted_api_key") && !prov_json.value("encrypted_api_key", "").empty()) {
+      auto dec = crypto::decrypt_aes256_gcm(prov_json.value("encrypted_api_key", ""), cfg_.master_key);
+      if (dec) pcfg.api_key = *dec;
+    } else if (prov_json.contains("api_key")) {
+      pcfg.api_key = prov_json.value("api_key", "");
+    }
+
+    if (pcfg.api_key.empty()) {
+      res.status = 400;
+      res.set_content(
+          make_error("AI_PROVIDER_NOT_CONFIGURED",
+                     "No external AI provider API key is configured. Please add your OpenAI, Gemini, or Anthropic key in AI Settings. Local LLMs are disabled.")
+              .dump(),
+          "application/json");
+      return;
+    }
+
+    // Construct real Personal Brain context from Server 3
+    auto brain_ctx = brain_client_.build_brain_context(brain_id, user_id, user_message);
+    std::string sys_prompt =
+        "You are AURA, the user's Personal AI Identity operating on their isolated Personal Brain (" +
+        brain_id + ").\n"
+        "RULES:\n"
+        "1. Never invent or fabricate personal memories, documents, or preferences.\n"
+        "2. Distinguish confirmed facts vs inferred observations.\n"
+        "3. When the user asks to view, create, update, move, or delete personal information, ALWAYS call the provided backend tools so real SQLite database operations happen.\n"
+        "4. Never claim a vault change succeeded unless the tool returned success.\n"
+        "5. For delete operations, if the tool returns CONFIRMATION_REQUIRED, explain the exact target record to the user and ask them to confirm.\n"
+        "Current Personal Brain Context (JSON):\n" +
+        brain_ctx.dump();
+
+    std::vector<ChatMessage> history;
+    history.push_back({"system", sys_prompt, "", "", {}});
+    if (conversation_id > 0) {
+      auto prev = brain_client_.get(
+          "/internal/brains/" + brain_id + "/conversations/" + std::to_string(conversation_id) + "/messages",
+          user_id);
+      if (prev.ok()) {
+        auto msgs = prev.json_or_empty()["data"].value("messages", nlohmann::json::array());
+        int start = std::max(0, static_cast<int>(msgs.size()) - 10);
+        for (size_t i = static_cast<size_t>(start); i < msgs.size(); ++i) {
+          history.push_back({msgs[i].value("role", "user"), msgs[i].value("content", ""), "", "", {}});
+        }
+      }
+    }
+    history.push_back({"user", user_message, "", "", {}});
+
+    auto provider = create_provider(pcfg.provider);
+    auto schemas = build_aura_tool_schemas();
+    nlohmann::json executed_tools = nlohmann::json::array();
+    nlohmann::json pending_confirmation = nlohmann::json::object();
+    std::string final_reply;
+
+    for (int step = 0; step < 6; ++step) {
+      auto p_res = provider->chat(pcfg, history, schemas);
+      if (!p_res.ok) {
+        res.status = p_res.http_status;
+        res.set_content(make_error(p_res.error_code, p_res.error_message).dump(), "application/json");
+        return;
+      }
+
+      if (p_res.tool_calls.empty()) {
+        final_reply = p_res.assistant_text;
+        break;
+      }
+
+      history.push_back({"assistant", p_res.assistant_text, "", "", p_res.tool_calls});
+
+      for (const auto& tc : p_res.tool_calls) {
+        auto t_res = tool_executor_.execute(user_id, brain_id, user_message, tc.name, tc.arguments);
+        nlohmann::json tool_payload = {
+            {"ok", t_res.ok},
+            {"confirmation_required", t_res.confirmation_required},
+            {"data", t_res.output},
+            {"error_code", t_res.error_code},
+            {"error_message", t_res.error_message},
+        };
+        executed_tools.push_back({
+            {"tool", tc.name},
+            {"arguments", tc.arguments},
+            {"ok", t_res.ok},
+            {"confirmation_required", t_res.confirmation_required},
+            {"error", t_res.error_message},
+        });
+        if (t_res.confirmation_required && pending_confirmation.empty()) {
+          pending_confirmation = t_res.pending_confirmation;
+        }
+        history.push_back({"tool", tool_payload.dump(), tc.id, tc.name, {}});
+      }
+    }
+
+    if (final_reply.empty() && !pending_confirmation.empty()) {
+      final_reply = pending_confirmation.value("message", "Confirmation required before deleting.");
+    }
+
+    auto saved = brain_client_.post_json(
+        "/internal/brains/" + brain_id + "/conversations/append",
+        user_id,
+        {
+            {"conversation_id", conversation_id},
+            {"source_app", source_app},
+            {"user_message", user_message},
+            {"assistant_message", final_reply},
+            {"tool_calls", executed_tools},
+        });
+    long long out_conv_id = conversation_id;
+    if (saved.ok()) {
+      out_conv_id = saved.json_or_empty()["data"].value("conversation_id", conversation_id);
+    }
+
+    res.status = 200;
+    res.set_content(
+        make_ok({
+                    {"conversation_id", out_conv_id},
+                    {"reply", final_reply},
+                    {"tool_executions", executed_tools},
+                    {"pending_confirmation", pending_confirmation},
+                    {"provider", pcfg.provider},
+                    {"model", pcfg.model},
+                })
+            .dump(),
+        "application/json");
+  });
+
+  // Confirm a pending destructive AI tool operation
+  server_.Post("/internal/ai/confirm", [this](const httplib::Request& req, httplib::Response& res) {
+    if (!authenticate_internal(req, res)) return;
+    std::string user_id = hdr(req, "X-Aura-User-Id");
+    std::string brain_id = hdr(req, "X-Aura-Brain-Id");
+    auto body = parse_body(req);
+    std::string token = body.value("confirmation_token", "");
+    if (token.empty()) {
+      res.status = 400;
+      res.set_content(make_error("MISSING_TOKEN", "confirmation_token is required").dump(),
+                      "application/json");
+      return;
+    }
+    auto t_res = tool_executor_.confirm_and_execute(user_id, brain_id, token);
+    if (!t_res.ok) {
+      res.status = 400;
+      res.set_content(make_error(t_res.error_code, t_res.error_message).dump(), "application/json");
+      return;
+    }
+    res.status = 200;
+    res.set_content(make_ok({{"verified", true}, {"result", t_res.output}}).dump(), "application/json");
+  });
+
+  // Direct authorized tool execution (for structured app ingestion / event extraction)
+  server_.Post("/internal/ai/tools/execute", [this](const httplib::Request& req, httplib::Response& res) {
+    if (!authenticate_internal(req, res)) return;
+    std::string user_id = hdr(req, "X-Aura-User-Id");
+    std::string brain_id = hdr(req, "X-Aura-Brain-Id");
+    auto body = parse_body(req);
+    auto t_res = tool_executor_.execute(user_id,
+                                        brain_id,
+                                        body.value("user_request", ""),
+                                        body.value("tool_name", ""),
+                                        body.value("arguments", nlohmann::json::object()));
+    if (t_res.confirmation_required) {
+      res.status = 200;
+      res.set_content(make_ok({{"confirmation_required", true},
+                               {"pending_confirmation", t_res.pending_confirmation}})
+                          .dump(),
+                      "application/json");
+      return;
+    }
+    if (!t_res.ok) {
+      res.status = 400;
+      res.set_content(make_error(t_res.error_code, t_res.error_message).dump(), "application/json");
+      return;
+    }
+    res.status = 200;
+    res.set_content(make_ok(t_res.output).dump(), "application/json");
+  });
+}
+
+}  // namespace aura::server2

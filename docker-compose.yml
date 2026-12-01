@@ -1,0 +1,71 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: aura
+      POSTGRES_PASSWORD: aura_dev_password
+      POSTGRES_DB: aura_platform
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aura -d aura_platform"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  server-3:
+    build:
+      context: .
+      dockerfile: server-3/Dockerfile
+    environment:
+      SERVER_3_PORT: 8003
+      AURA_DATA_ROOT: /var/aura/data
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-dev_internal_service_token_change_me}
+    volumes:
+      - aura_brains_data:/var/aura/data
+    ports:
+      - "8003:8003"
+
+  server-2:
+    build:
+      context: .
+      dockerfile: server-2/Dockerfile
+    depends_on:
+      - server-3
+    environment:
+      SERVER_2_PORT: 8002
+      SERVER_3_URL: http://server-3:8003
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-dev_internal_service_token_change_me}
+      AURA_MASTER_KEY: ${AURA_MASTER_KEY:-dev_master_key_32bytes_change_me!}
+    ports:
+      - "8002:8002"
+
+  server-1:
+    build:
+      context: .
+      dockerfile: server-1/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      server-2:
+        condition: service_started
+      server-3:
+        condition: service_started
+    environment:
+      PORT: 10000
+      AURA_ENV: production
+      DATABASE_URL: postgresql://aura:aura_dev_password@postgres:5432/aura_platform
+      JWT_SECRET: ${JWT_SECRET:-dev_jwt_secret_change_me_in_prod}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-dev_internal_service_token_change_me}
+      AURA_MASTER_KEY: ${AURA_MASTER_KEY:-dev_master_key_32bytes_change_me!}
+      SERVER_2_URL: http://server-2:8002
+      SERVER_3_URL: http://server-3:8003
+      FRONTEND_DIR: /app/frontend
+    ports:
+      - "10000:10000"
+
+volumes:
+  pg_data:
+  aura_brains_data:

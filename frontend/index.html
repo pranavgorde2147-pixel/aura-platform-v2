@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AURA — Personal AI Operating System</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="auth-view" class="auth-shell">
+    <div class="auth-card">
+      <div class="brand-row">
+        <div class="orb"></div>
+        <div>
+          <h1>AURA</h1>
+          <p class="subtitle">Personal AI Operating System &bull; Isolated Brain Vault</p>
+        </div>
+      </div>
+      <div class="tabs">
+        <button id="tab-login" class="tab active" type="button">Sign In</button>
+        <button id="tab-register" class="tab" type="button">Create Brain</button>
+      </div>
+      <form id="auth-form">
+        <div id="register-fields" class="hidden">
+          <label>Full Name
+            <input id="auth-name" type="text" placeholder="e.g. Pranav Gorde" />
+          </label>
+          <label class="checkbox-row">
+            <input id="auth-admin" type="checkbox" />
+            <span>Register as DBMS Admin (allows multi-user Database Inspector demo)</span>
+          </label>
+        </div>
+        <label>Email
+          <input id="auth-email" type="email" required placeholder="pranav@example.com" />
+        </label>
+        <label>Password
+          <input id="auth-password" type="password" required placeholder="Minimum 6 characters" />
+        </label>
+        <button id="auth-submit" class="btn-primary" type="submit">Sign In to AURA</button>
+        <div id="auth-error" class="error-banner hidden"></div>
+      </form>
+      <p class="auth-footnote">
+        Every user receives a dedicated SQLite <code>brain.db</code> and isolated storage namespace.
+        External AI providers only &mdash; zero local LLMs.
+      </p>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="orb small"></div>
+        <div>
+          <div class="brand-title">AURA OS</div>
+          <div id="nav-brain-id" class="brand-meta">brain_...</div>
+        </div>
+      </div>
+      <nav class="nav-list">
+        <button class="nav-btn active" data-view="home">AURA Home</button>
+        <button class="nav-btn" data-view="brain">Personal Brain</button>
+        <button class="nav-btn" data-view="vault">My Vault</button>
+        <button class="nav-btn" data-view="apps">Applications</button>
+        <button class="nav-btn" data-view="inspector">Database Inspector</button>
+        <button class="nav-btn" data-view="settings">AI Settings</button>
+        <button class="nav-btn" data-view="account">Account &amp; Security</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div id="nav-user-info" class="user-chip"></div>
+        <button id="btn-logout" class="btn-ghost" type="button">Sign Out</button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h2 id="view-title">AURA Home</h2>
+          <p id="view-subtitle" class="muted">Apps are doors. The Personal Brain is the destination.</p>
+        </div>
+        <div class="topbar-badges">
+          <span id="badge-ai-identity" class="pill">AI: --</span>
+          <span id="badge-db-size" class="pill">DB: --</span>
+        </div>
+      </header>
+
+      <!-- HOME VIEW -->
+      <section id="view-home" class="view active">
+        <div class="stats-grid" id="home-stats"></div>
+        <div class="two-col">
+          <div class="card">
+            <h3>Ask Your Personal Brain</h3>
+            <p class="muted">Natural-language instructions execute real authorized operations on your isolated SQLite Brain.</p>
+            <div class="quick-chat">
+              <input id="home-chat-input" type="text" placeholder="e.g. Change my favourite destination to Japan" />
+              <button id="home-chat-send" class="btn-primary" type="button">Ask Brain</button>
+            </div>
+            <div id="home-chat-result" class="chat-preview muted">Configure your external AI provider in AI Settings to chat.</div>
+          </div>
+          <div class="card">
+            <h3>Recent Brain Timeline</h3>
+            <div id="home-timeline" class="timeline-list"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Connected AURA Applications</h3>
+          <div id="home-apps" class="app-chip-grid"></div>
+        </div>
+      </section>
+
+      <!-- PERSONAL BRAIN VIEW -->
+      <section id="view-brain" class="view">
+        <div class="two-col brain-layout">
+          <div class="card chat-card">
+            <div class="card-header-row">
+              <h3>Chat with Personal Brain</h3>
+              <span class="pill subtle">External AI + Verified SQL Tools</span>
+            </div>
+            <div id="chat-messages" class="chat-messages"></div>
+            <div id="pending-confirm-box" class="confirm-box hidden">
+              <div id="pending-confirm-text"></div>
+              <div class="confirm-actions">
+                <button id="btn-confirm-yes" class="btn-danger" type="button">Confirm Delete</button>
+                <button id="btn-confirm-no" class="btn-ghost" type="button">Cancel</button>
+              </div>
+            </div>
+            <div class="chat-input-row">
+              <input id="brain-chat-input" type="text" placeholder="Ask AURA to search, add, update, or delete memories..." />
+              <button id="brain-chat-send" class="btn-primary" type="button">Send</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header-row">
+              <h3>Memory Explorer</h3>
+              <button id="btn-new-memory" class="btn-secondary" type="button">+ New Memory</button>
+            </div>
+            <div class="filter-row">
+              <input id="mem-search" type="text" placeholder="Search memories..." />
+              <select id="mem-type-filter">
+                <option value="">All Types</option>
+                <option value="short_term">Short-term</option>
+                <option value="long_term">Long-term</option>
+                <option value="episodic">Episodic</option>
+                <option value="semantic">Semantic</option>
+                <option value="structured">Structured</option>
+              </select>
+              <button id="btn-mem-search" class="btn-ghost" type="button">Search</button>
+            </div>
+            <div id="memory-form" class="inline-form hidden">
+              <input id="mem-title" type="text" placeholder="Memory title" />
+              <textarea id="mem-content" rows="3" placeholder="Memory content..."></textarea>
+              <div class="filter-row">
+                <input id="mem-category" type="text" value="General" placeholder="Category" />
+                <select id="mem-type">
+                  <option value="long_term">Long-term</option>
+                  <option value="short_term">Short-term</option>
+                  <option value="episodic">Episodic</option>
+                  <option value="semantic">Semantic</option>
+                  <option value="structured">Structured</option>
+                </select>
+                <button id="btn-save-memory" class="btn-primary" type="button">Save</button>
+              </div>
+            </div>
+            <div id="memories-list" class="record-list"></div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header-row">
+              <h3>Personal Preferences</h3>
+              <button id="btn-add-pref" class="btn-secondary" type="button">+ Set Preference</button>
+            </div>
+            <div id="pref-form" class="inline-form hidden">
+              <div class="filter-row">
+                <input id="pref-key" type="text" placeholder="Key (e.g. favourite_destination)" />
+                <input id="pref-val" type="text" placeholder="Value (e.g. Japan)" />
+                <input id="pref-cat" type="text" value="Travel" placeholder="Category" />
+                <button id="btn-save-pref" class="btn-primary" type="button">Save</button>
+              </div>
+            </div>
+            <div id="preferences-list" class="record-list"></div>
+          </div>
+          <div class="card">
+            <h3>Knowledge Relationships</h3>
+            <div id="relationships-list" class="record-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MY VAULT VIEW -->
+      <section id="view-vault" class="view">
+        <div class="card">
+          <div class="card-header-row">
+            <h3>Private Vault Files &amp; Documents</h3>
+            <div class="btn-group">
+              <button id="btn-vault-export" class="btn-secondary" type="button">Export JSON</button>
+              <button id="btn-vault-backup" class="btn-secondary" type="button">SQLite Backup</button>
+            </div>
+          </div>
+          <form id="upload-form" class="filter-row">
+            <input id="upload-file" type="file" required />
+            <input id="upload-category" type="text" value="Knowledge" placeholder="Category" />
+            <select id="upload-media-type">
+              <option value="documents">documents</option>
+              <option value="images">images</option>
+              <option value="audio">audio</option>
+              <option value="video">video</option>
+              <option value="uploads">uploads</option>
+            </select>
+            <button class="btn-primary" type="submit">Upload to Vault</button>
+          </form>
+          <div id="documents-list" class="record-list"></div>
+        </div>
+
+        <div class="card">
+          <h3>Vault Version History &amp; Recovery</h3>
+          <div id="versions-list" class="record-list"></div>
+        </div>
+      </section>
+
+      <!-- APPLICATIONS VIEW -->
+      <section id="view-apps" class="view">
+        <div class="two-col">
+          <div class="card">
+            <h3>Contribute via Connected AURA App</h3>
+            <p class="muted">Apps write structured records through Server 1 into your Personal Brain &amp; Timeline.</p>
+            <form id="app-record-form" class="stack-form">
+              <label>Application
+                <select id="app-select">
+                  <option value="aura_health">AURA Health</option>
+                  <option value="aura_diary">AURA Diary</option>
+                  <option value="aura_travel">AURA Travel</option>
+                  <option value="aura_meetings">AURA Meetings</option>
+                  <option value="aura_tasks">AURA Tasks</option>
+                  <option value="aura_finance">AURA Finance</option>
+                  <option value="aura_knowledge">AURA Knowledge</option>
+                  <option value="aura_calendar">AURA Calendar</option>
+                </select>
+              </label>
+              <label>Record Title
+                <input id="app-rec-title" type="text" required placeholder="e.g. Q4 AURA Architecture Review" />
+              </label>
+              <label>Category
+                <input id="app-rec-cat" type="text" value="Meetings" />
+              </label>
+              <label>Summary / Details
+                <textarea id="app-rec-summary" rows="3" required placeholder="Decisions, notes, or structured details..."></textarea>
+              </label>
+              <button class="btn-primary" type="submit">Send to Personal Brain</button>
+            </form>
+          </div>
+          <div class="card">
+            <h3>Application Permissions &amp; Registry</h3>
+            <div id="apps-registry-list" class="record-list"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Application Structured Records in Brain</h3>
+          <div id="app-records-list" class="record-list"></div>
+        </div>
+      </section>
+
+      <!-- DATABASE INSPECTOR VIEW -->
+      <section id="view-inspector" class="view">
+        <div id="inspector-admin-panel" class="card hidden">
+          <div class="card-header-row">
+            <h3>A. User Database Explorer (Admin View)</h3>
+            <button id="btn-refresh-inspector" class="btn-secondary" type="button">Refresh Explorer</button>
+          </div>
+          <div id="inspector-brains-list" class="table-scroll"></div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header-row">
+              <h3>B. SQLite Table Explorer</h3>
+              <span id="inspector-active-brain" class="pill subtle">--</span>
+            </div>
+            <div id="inspector-tables-list" class="record-list"></div>
+          </div>
+          <div class="card">
+            <h3 id="inspector-table-title">Select a table to inspect schema &amp; rows</h3>
+            <div id="inspector-schema-meta" class="muted"></div>
+            <div id="inspector-table-rows" class="table-scroll"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header-row">
+            <h3>C &amp; D. AI Database Activity &amp; Executed SQL Demonstration</h3>
+            <button id="btn-refresh-activity" class="btn-secondary" type="button">Refresh SQL Log</button>
+          </div>
+          <p class="muted">Shows real executed SQL operations, affected rows, before/after snapshots, and verification status.</p>
+          <div id="inspector-activity-list" class="record-list"></div>
+        </div>
+      </section>
+
+      <!-- AI SETTINGS VIEW -->
+      <section id="view-settings" class="view">
+        <div class="card narrow">
+          <h3>External AI Provider Configuration</h3>
+          <p class="muted">AURA uses external AI APIs only (no local LLMs). Keys are encrypted using AES-256-GCM before storage.</p>
+          <form id="ai-settings-form" class="stack-form">
+            <label>Provider
+              <select id="ai-provider">
+                <option value="openai">OpenAI</option>
+                <option value="groq">Groq</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="anthropic">Anthropic Claude</option>
+                <option value="openai_compatible">OpenAI-Compatible Endpoint</option>
+              </select>
+            </label>
+            <label>Model Name
+              <input id="ai-model" type="text" value="gpt-4o-mini" />
+            </label>
+            <label>Base URL (optional override)
+              <input id="ai-base-url" type="text" placeholder="Leave blank for official provider endpoint" />
+            </label>
+            <label>API Key (encrypted at rest, never shown again)
+              <input id="ai-api-key" type="password" placeholder="sk-..., gsk_..., or AIza..." />
+            </label>
+            <div id="ai-key-status" class="pill subtle">Status: checking...</div>
+            <button class="btn-primary" type="submit">Save Encrypted AI Config</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- ACCOUNT & SECURITY VIEW -->
+      <section id="view-account" class="view">
+        <div class="card narrow">
+          <h3>Account, Ownership &amp; Brain Deletion</h3>
+          <div id="account-details" class="record-list"></div>
+          <hr />
+          <h4>Explicit Brain Deletion Workflow</h4>
+          <p class="muted">Permanently deletes your isolated SQLite <code>brain.db</code>, all storage namespaces, and user account. Type <code>DELETE MY BRAIN</code> to proceed.</p>
+          <div class="filter-row">
+            <input id="delete-brain-phrase" type="text" placeholder="Type DELETE MY BRAIN" />
+            <button id="btn-delete-brain" class="btn-danger" type="button">Delete Entire Brain</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
