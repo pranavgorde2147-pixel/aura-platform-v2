@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "AURA Meetings Agent",
+  "version": "1.0.0",
+  "description": "Autonomous AURA Meeting Listener: captures live meeting captions/speech locally, stores meeting-wise timelines in your Personal Brain, and briefs you so you never miss a meeting.",
+  "permissions": ["storage", "activeTab", "scripting"],
+  "host_permissions": [
+    "https://aura-server1a-core.onrender.com/*",
+    "http://127.0.0.1:10000/*",
+    "https://meet.google.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://meet.google.com/*"],
+      "js": ["content_meet.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "AURA Meetings Agent"
+  }
+}

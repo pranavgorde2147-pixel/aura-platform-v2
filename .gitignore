@@ -1,4 +1,8 @@
 build/
+.gradle/
+*.apk
+*.aab
+local.properties
 cmake-build-*/
 data/
 brains/

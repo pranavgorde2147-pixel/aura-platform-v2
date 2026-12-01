@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>AURA Meetings Agent</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="hdr">
+    <div class="orb"></div>
+    <div>
+      <div class="title">AURA Meetings Agent</div>
+      <div id="status-sub" class="sub">Autonomous Meeting Listener &amp; Briefer</div>
+    </div>
+  </header>
+
+  <section id="auth-box" class="card">
+    <label>Server URL
+      <input id="srv-url" type="text" value="https://aura-server1a-core.onrender.com" />
+    </label>
+    <label>Email
+      <input id="login-email" type="email" placeholder="pranav@gmail.com" />
+    </label>
+    <label>Password
+      <input id="login-pass" type="password" placeholder="Password" />
+    </label>
+    <button id="btn-login" class="btn-primary">Sign In to AURA</button>
+    <div id="auth-err" class="err hidden"></div>
+  </section>
+
+  <section id="main-box" class="hidden">
+    <nav class="tabs">
+      <button class="tab active" data-tab="live">Live Agent</button>
+      <button class="tab" data-tab="timeline">Meeting Timeline</button>
+      <button class="tab" data-tab="brief">Ask AURA</button>
+    </nav>
+
+    <div id="tab-live" class="panel active">
+      <div class="card">
+        <label>Meeting Title
+          <input id="meet-title" type="text" placeholder="e.g. DBMS Project Sync" />
+        </label>
+        <div class="row">
+          <button id="btn-start-meet" class="btn-primary">Start Listening</button>
+          <button id="btn-mic-listen" class="btn-secondary">Mic Speech</button>
+          <button id="btn-stop-sync" class="btn-accent hidden">End &amp; Sync</button>
+        </div>
+        <div class="row" style="margin-top:8px;">
+          <input id="manual-line" type="text" placeholder="Or add manual meeting note / transcript..." />
+          <button id="btn-add-line" class="btn-ghost">+</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="sub">Local Buffer (zero server load until meeting ends):</div>
+        <div id="live-transcript" class="transcript">No active meeting lines yet.</div>
+      </div>
+    </div>
+
+    <div id="tab-timeline" class="panel">
+      <div class="row" style="margin-bottom:8px;">
+        <span class="sub">Meeting-Wise Timeline</span>
+        <button id="btn-refresh-meets" class="btn-ghost">Refresh</button>
+      </div>
+      <div id="meetings-list" class="list"></div>
+    </div>
+
+    <div id="tab-brief" class="panel">
+      <div class="card">
+        <div class="sub">Missed a meeting? Let AURA teach &amp; brief you from your Brain:</div>
+        <div id="brief-reply" class="transcript" style="margin:8px 0;">Ask anything about your past meetings, decisions, or assigned tasks.</div>
+        <div class="row">
+          <input id="brief-q" type="text" placeholder="What did I miss in today's meeting?" />
+          <button id="btn-ask-brief" class="btn-primary">Ask</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer-row">
+      <span id="user-label" class="sub"></span>
+      <button id="btn-logout" class="btn-ghost">Sign Out</button>
+    </div>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>
