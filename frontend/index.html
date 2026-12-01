@@ -279,13 +279,16 @@
           <div id="doctor-reply" class="chat-preview muted">Personal Doctor advice based on your stored health &amp; medical records will appear here.</div>
         </div>
         <div class="card">
-          <h3>24/7 Daily Diary Auto-Ingest &rarr; Notification Hub, Tasks &amp; Calendar</h3>
-          <p class="muted">Simulates AURA Daily Diary listening to daily conversations and automatically updating Memories, Calendar, Tasks, and Notification Hub.</p>
+          <h3>24/7 Daily Diary (Hourly Voice-to-Text Summary &amp; Personal Entries)</h3>
+          <p class="muted">Simulates Daily Diary converting 5-min voice chunks to text, deleting audio, and sending the 1-hour batch to AURA to summarize key points by date &amp; hour.</p>
           <div class="filter-row">
-            <input id="ingest-text" type="text" placeholder="e.g. Teacher said tomorrow is Maths exam and complete DBMS assignment. Meeting tomorrow at 3 PM." />
-            <button id="btn-ingest-send" class="btn-primary" type="button">Auto-Extract to Brain</button>
+            <input id="ingest-date" type="text" placeholder="YYYY-MM-DD (default today)" style="max-width:155px;" />
+            <input id="ingest-hour" type="text" placeholder="Hour (e.g. 14:00-15:00)" style="max-width:170px;" />
+            <input id="ingest-text" type="text" placeholder="1-hour transcript or personal diary note (e.g. Teacher said tomorrow is Maths exam...)" />
+            <button id="btn-ingest-send" class="btn-primary" type="button">Summarize &amp; Save Hour</button>
+            <button id="btn-diary-manual" class="btn-secondary" type="button">Add Personal Note</button>
           </div>
-          <div id="ingest-result" class="chat-preview muted">Extracted actions will appear here and update Notification Hub, Tasks, and Calendar.</div>
+          <div id="ingest-result" class="chat-preview muted">Hourly summary, key points &amp; extracted tasks/alerts will appear here and in the Calendar below.</div>
         </div>
         <div class="two-col">
           <div class="card">

@@ -519,12 +519,24 @@ function renderCalendar() {
   }
   $('cal-grid').innerHTML = html;
 
-  const dayItems = byDate[calState.selectedDate] || [];
-  $('cal-day-agenda').innerHTML = dayItems.length
-    ? `<strong>Agenda for ${calState.selectedDate}:</strong><br/>` + dayItems.map((x) =>
-        `&bull; [${escapeHtml(x.app_id)}] <strong>${escapeHtml(x.title)}</strong> ${x.payload.start_time ? '@ ' + escapeHtml(x.payload.start_time) : ''} (${escapeHtml(x.payload.status || 'scheduled')})`
-      ).join('<br/>')
-    : `No scheduled events or tasks for ${calState.selectedDate}.`;
+  const dayItems = (byDate[calState.selectedDate] || []).slice().sort((a, b) =>
+    (a.payload.start_time || '').localeCompare(b.payload.start_time || '')
+  );
+  const diaryItems = dayItems.filter((x) => x.app_id === 'aura_diary');
+  const schedItems = dayItems.filter((x) => x.app_id !== 'aura_diary');
+  let agendaHtml = '';
+  if (diaryItems.length) {
+    agendaHtml += `<strong>Hourly Daily Diary (${calState.selectedDate}):</strong><br/>` + diaryItems.map((x) => {
+      const kps = Array.isArray(x.payload.key_points) ? ` — Key points: ${x.payload.key_points.map(escapeHtml).join('; ')}` : '';
+      return `&bull; <code>${escapeHtml(x.payload.hour_slot || x.payload.start_time || 'Hour')}</code> <strong>${escapeHtml(x.title)}</strong>: ${escapeHtml(x.payload.summary || x.payload.details || '')}${kps}`;
+    }).join('<br/>') + '<br/><br/>';
+  }
+  if (schedItems.length) {
+    agendaHtml += `<strong>Events, Tasks &amp; Alerts (${calState.selectedDate}):</strong><br/>` + schedItems.map((x) =>
+      `&bull; [${escapeHtml(x.app_id)}] <strong>${escapeHtml(x.title)}</strong> ${x.payload.start_time ? '@ ' + escapeHtml(x.payload.start_time) : ''} (${escapeHtml(x.payload.status || 'scheduled')})`
+    ).join('<br/>');
+  }
+  $('cal-day-agenda').innerHTML = agendaHtml || `No diary entries, events, or tasks for ${calState.selectedDate}.`;
 }
 
 window.selectCalDay = (dateStr) => {
@@ -688,21 +700,54 @@ $('btn-doctor-ask').onclick = async () => {
 $('btn-ingest-send').onclick = async () => {
   const text = $('ingest-text').value.trim();
   if (!text) return;
-  $('ingest-result').textContent = 'Extracting events, tasks, and alerts via AI...';
+  const dateVal = $('ingest-date').value.trim() || new Date().toISOString().slice(0, 10);
+  const hourVal = $('ingest-hour').value.trim() || `${String(new Date().getHours()).padStart(2, '0')}:00-${String(new Date().getHours()).padStart(2, '0')}:59`;
+  $('ingest-result').textContent = `Summarizing ${hourVal} on ${dateVal} & extracting tasks/alerts...`;
   try {
     const res = await api('/api/apps/ingest', {
       method: 'POST',
-      body: JSON.stringify({ source_app: 'aura_diary', content: text }),
+      body: JSON.stringify({ source_app: 'aura_diary', date: dateVal, hour_slot: hourVal, content: text }),
     });
     const tools = (res.tool_executions || []).map((t) => t.tool).join(', ');
-    $('ingest-result').textContent = `${res.summary || 'Extracted!'} [Tools: ${tools}]`;
+    $('ingest-result').textContent = `${res.summary || 'Saved!'} [Tools: ${tools}]`;
     $('ingest-text').value = '';
-    toast('Auto-extracted to Memories, Tasks, Calendar & Notification Hub!');
+    calState.selectedDate = dateVal;
+    toast('Hourly Diary, Calendar, Tasks & Notification Hub updated!');
     await loadAppRecords();
   } catch (err) {
     $('ingest-result').textContent = `Error: ${err.message}`;
     toast(err.message, true);
   }
+};
+
+$('btn-diary-manual').onclick = async () => {
+  const text = $('ingest-text').value.trim();
+  if (!text) return;
+  const dateVal = $('ingest-date').value.trim() || new Date().toISOString().slice(0, 10);
+  const hourVal = $('ingest-hour').value.trim() || `${String(new Date().getHours()).padStart(2, '0')}:00`;
+  try {
+    await api('/api/apps/records', {
+      method: 'POST',
+      body: JSON.stringify({
+        app_id: 'aura_diary',
+        record_type: 'manual_entry',
+        title: `Personal Note (${hourVal})`,
+        category: 'Diary',
+        summary: text,
+        payload: {
+          due_date: dateVal,
+          start_time: hourVal.slice(0, 5),
+          hour_slot: hourVal,
+          summary: text,
+          status: 'logged',
+        },
+      }),
+    });
+    $('ingest-text').value = '';
+    calState.selectedDate = dateVal;
+    toast(`Personal diary note saved for ${dateVal} (${hourVal})`);
+    await loadAppRecords();
+  } catch (err) { toast(err.message, true); }
 };
 
 // Database Inspector (DBMS Demonstration Mode)

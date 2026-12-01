@@ -338,11 +338,21 @@ void Server2App::setup_routes() {
     auto body = parse_body(req);
     std::string source_app = body.value("source_app", "aura_diary");
     std::string content = body.value("content", "");
+    if (content.empty() && body.contains("chunks") && body["chunks"].is_array()) {
+      for (const auto& ch : body["chunks"]) {
+        if (ch.is_string()) {
+          if (!content.empty()) content += "\n";
+          content += ch.get<std::string>();
+        }
+      }
+    }
     if (content.empty()) {
       res.status = 400;
-      res.set_content(make_error("EMPTY_CONTENT", "content is required").dump(), "application/json");
+      res.set_content(make_error("EMPTY_CONTENT", "content or chunks is required").dump(), "application/json");
       return;
     }
+    std::string target_date = body.value("date", Logger::current_iso_timestamp().substr(0, 10));
+    std::string hour_slot = body.value("hour_slot", "");
 
     nlohmann::json prov_json = body.value("provider_config", nlohmann::json::object());
     ProviderConfig pcfg;
@@ -375,13 +385,16 @@ void Server2App::setup_routes() {
     }
 
     std::string today = Logger::current_iso_timestamp().substr(0, 10);
+    std::string slot_info = hour_slot.empty() ? "current hour" : hour_slot;
+    std::string start_hh = hour_slot.size() >= 5 ? hour_slot.substr(0, 5) : Logger::current_iso_timestamp().substr(11, 5);
     std::string sys_prompt =
-        "You are AURA's Autonomous Cross-App Brain Extractor for source app '" + source_app + "'. Today's date (UTC): " + today + ".\n"
-        "Analyze the incoming daily conversation/event text and AUTOMATICALLY persist structured items using tools:\n"
-        "1. Call `create_memory` to store a concise episodic/long_term summary.\n"
-        "2. For any meeting, exam, or scheduled event -> call `create_app_record` with app_id='aura_calendar', record_type='event', category='Calendar', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high|medium|low', status:'scheduled', details:'...'}.\n"
-        "3. For any assignment, homework, or action item -> call `create_app_record` with app_id='aura_tasks', record_type='task', category='Tasks', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high|medium|low', status:'pending', details:'...'}.\n"
-        "4. For EVERY urgent reminder (exams, meetings, assignments) -> ALSO call `create_app_record` with app_id='aura_notifications', record_type='alert', category='General', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high', status:'unread', source:'" + source_app + "', details:'...'}.\n"
+        "You are AURA's Autonomous Cross-App Brain Extractor for source app '" + source_app + "'. Today's date (UTC): " + today + ". Entry date: " + target_date + ", Hour slot: " + slot_info + ".\n"
+        "Analyze the incoming 1-hour transcribed conversation / diary text and AUTOMATICALLY persist structured items using tools:\n"
+        "1. ALWAYS call `create_app_record` with app_id='aura_diary', record_type='hourly_entry', category='Diary', title='Diary (" + slot_info + "): <short topic>', and payload={due_date:'" + target_date + "', start_time:'" + start_hh + "', hour_slot:'" + slot_info + "', summary:'<concise summary>', key_points:['point 1','point 2'], status:'logged'}.\n"
+        "2. Call `create_memory` to store a concise episodic/long_term summary.\n"
+        "3. For any meeting, exam, or scheduled event -> call `create_app_record` with app_id='aura_calendar', record_type='event', category='Calendar', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high|medium|low', status:'scheduled', details:'...'}.\n"
+        "4. For any assignment, homework, or action item -> call `create_app_record` with app_id='aura_tasks', record_type='task', category='Tasks', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high|medium|low', status:'pending', details:'...'}.\n"
+        "5. For EVERY urgent reminder (exams, meetings, assignments) -> ALSO call `create_app_record` with app_id='aura_notifications', record_type='alert', category='General', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high', status:'unread', source:'" + source_app + "', details:'...'}.\n"
         "Always compute exact YYYY-MM-DD dates relative to today (" + today + "). Execute all needed tool calls, then return a short summary.";
 
     std::vector<ChatMessage> history = {
