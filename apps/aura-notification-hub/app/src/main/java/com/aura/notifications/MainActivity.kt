@@ -5,9 +5,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -15,9 +18,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.gson.Gson
@@ -109,7 +114,7 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize(), color = HubColors.Bg) {
                     var loggedIn by remember { mutableStateOf(!client.token.isNullOrBlank()) }
                     if (!loggedIn) HubLogin(client) { loggedIn = true }
-                    else HubHome(client) { client.logout(); loggedIn = false }
+                    else HubShell(client) { client.logout(); loggedIn = false }
                 }
             }
         }
@@ -154,14 +159,11 @@ fun HubLogin(client: HubClient, onSuccess: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HubHome(client: HubClient, onLogout: () -> Unit) {
+fun HubShell(client: HubClient, onLogout: () -> Unit) {
     val scope = rememberCoroutineScope()
     val gson = remember { Gson() }
+    var tab by remember { mutableIntStateOf(0) }
     var records by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
-    var filter by remember { mutableStateOf("all") }
-    var goal by remember { mutableStateOf("") }
-    var newTaskTitle by remember { mutableStateOf("") }
-    var newTaskDate by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())) }
     var status by remember { mutableStateOf("") }
 
     fun load() = scope.launch {
@@ -172,20 +174,6 @@ fun HubHome(client: HubClient, onLogout: () -> Unit) {
     }
 
     LaunchedEffect(Unit) { load() }
-
-    val hubItems = records.filter {
-        val app = it.get("app_id")?.asString ?: ""
-        app == "aura_notifications" || app == "aura_tasks" || app == "aura_calendar"
-    }.filter { r ->
-        val p = runCatching { gson.fromJson(r.get("payload_json")?.asString ?: "{}", JsonObject::class.java) }.getOrNull()
-        val st = p?.get("status")?.asString ?: "pending"
-        when (filter) {
-            "alerts" -> r.get("app_id")?.asString == "aura_notifications"
-            "tasks" -> r.get("app_id")?.asString == "aura_tasks"
-            "pending" -> st != "completed"
-            else -> true
-        }
-    }
 
     Scaffold(
         containerColor = HubColors.Bg,
@@ -198,109 +186,217 @@ fun HubHome(client: HubClient, onLogout: () -> Unit) {
                     IconButton(onClick = onLogout) { Icon(Icons.Default.Logout, null, tint = HubColors.Muted) }
                 }
             )
+        },
+        bottomBar = {
+            NavigationBar(containerColor = HubColors.Surface) {
+                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.NotificationsActive, null) }, label = { Text("Alerts & Tasks") })
+                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.CalendarMonth, null) }, label = { Text("Calendar & AI") })
+            }
         }
     ) { pad ->
-        LazyColumn(modifier = Modifier.padding(pad).fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-                Surface(shape = RoundedCornerShape(12.dp), color = HubColors.Surface, border = BorderStroke(1.dp, HubColors.Border)) {
-                    Column(Modifier.padding(14.dp)) {
-                        Text("AI Schedule Planner (Tomorrow & Next Month)", fontWeight = FontWeight.SemiBold, color = HubColors.Mint)
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(value = goal, onValueChange = { goal = it }, label = { Text("Focus Goal (optional)") }, modifier = Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = {
-                                status = "Framing tomorrow's schedule..."
-                                scope.launch {
-                                    runCatching {
-                                        client.request("POST", "/api/apps/plan-schedule", JsonObject().apply {
-                                            addProperty("horizon", "tomorrow"); addProperty("goal", goal.trim())
+        Box(modifier = Modifier.padding(pad).fillMaxSize()) {
+            if (tab == 0) AlertsAndTasksTab(client, records, gson, onRefresh = { load() })
+            else DynamicCalendarPlannerTab(client, records, gson, onStatus = { status = it; load() })
+            if (status.isNotBlank()) {
+                Snackbar(
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
+                    action = { TextButton(onClick = { status = "" }) { Text("OK") } }
+                ) { Text(status) }
+            }
+        }
+    }
+}
+
+@Composable
+fun AlertsAndTasksTab(client: HubClient, records: List<JsonObject>, gson: Gson, onRefresh: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var filter by remember { mutableStateOf("all") }
+    var newTitle by remember { mutableStateOf("") }
+    var newDate by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())) }
+
+    val itemsList = records.filter {
+        val app = it.get("app_id")?.asString ?: ""
+        app == "aura_notifications" || app == "aura_tasks"
+    }.filter { r ->
+        val p = runCatching { gson.fromJson(r.get("payload_json")?.asString ?: "{}", JsonObject::class.java) }.getOrNull()
+        val st = p?.get("status")?.asString ?: "pending"
+        when (filter) {
+            "alerts" -> r.get("app_id")?.asString == "aura_notifications"
+            "tasks" -> r.get("app_id")?.asString == "aura_tasks"
+            "pending" -> st != "completed"
+            else -> true
+        }
+    }
+
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Surface(shape = RoundedCornerShape(12.dp), color = HubColors.Surface, border = BorderStroke(1.dp, HubColors.Border)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("Quick Add Task", fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(value = newTitle, onValueChange = { newTitle = it }, placeholder = { Text("Task title...") }, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = newDate, onValueChange = { newDate = it }, placeholder = { Text("YYYY-MM-DD") }, modifier = Modifier.width(120.dp))
+                        Button(onClick = {
+                            if (newTitle.isBlank()) return@Button
+                            scope.launch {
+                                runCatching {
+                                    client.request("POST", "/api/apps/records", JsonObject().apply {
+                                        addProperty("app_id", "aura_tasks"); addProperty("record_type", "task")
+                                        addProperty("title", newTitle.trim()); addProperty("category", "Tasks")
+                                        addProperty("summary", newTitle.trim())
+                                        add("payload", JsonObject().apply {
+                                            addProperty("due_date", newDate.trim()); addProperty("priority", "high"); addProperty("status", "pending")
                                         })
-                                        status = "Tomorrow's tasks & calendar framed!"; load()
-                                    }.onFailure { status = it.message ?: "Failed" }
+                                    })
+                                    newTitle = ""; onRefresh()
                                 }
-                            }) { Text("Frame Tomorrow") }
-                            OutlinedButton(onClick = {
-                                status = "Planning next month..."
-                                scope.launch {
-                                    runCatching {
-                                        client.request("POST", "/api/apps/plan-schedule", JsonObject().apply {
-                                            addProperty("horizon", "next_month"); addProperty("goal", goal.trim())
-                                        })
-                                        status = "Next month milestones scheduled!"; load()
-                                    }.onFailure { status = it.message ?: "Failed" }
-                                }
-                            }) { Text("Plan Next Month") }
-                        }
-                        if (status.isNotBlank()) { Spacer(Modifier.height(6.dp)); Text(status, color = HubColors.Amber, fontSize = 12.sp) }
+                            }
+                        }) { Text("+") }
                     }
                 }
             }
-            item {
-                Surface(shape = RoundedCornerShape(12.dp), color = HubColors.Surface, border = BorderStroke(1.dp, HubColors.Border)) {
-                    Column(Modifier.padding(14.dp)) {
-                        Text("Quick Add Task", fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(value = newTaskTitle, onValueChange = { newTaskTitle = it }, placeholder = { Text("Task title...") }, modifier = Modifier.weight(1f))
-                            OutlinedTextField(value = newTaskDate, onValueChange = { newTaskDate = it }, placeholder = { Text("YYYY-MM-DD") }, modifier = Modifier.width(120.dp))
-                            Button(onClick = {
-                                if (newTaskTitle.isBlank()) return@Button
-                                scope.launch {
-                                    runCatching {
-                                        client.request("POST", "/api/apps/records", JsonObject().apply {
-                                            addProperty("app_id", "aura_tasks")
-                                            addProperty("record_type", "task")
-                                            addProperty("title", newTaskTitle.trim())
-                                            addProperty("category", "Tasks")
-                                            addProperty("summary", newTaskTitle.trim())
-                                            add("payload", JsonObject().apply {
-                                                addProperty("due_date", newTaskDate.trim())
-                                                addProperty("priority", "high")
-                                                addProperty("status", "pending")
-                                            })
-                                        })
-                                        newTaskTitle = ""; load()
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("all", "alerts", "tasks", "pending").forEach { f ->
+                    FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.uppercase()) })
+                }
+            }
+        }
+        items(itemsList) { r ->
+            val id = r.get("id")?.asLong ?: 0L
+            val p = runCatching { gson.fromJson(r.get("payload_json")?.asString ?: "{}", JsonObject::class.java) }.getOrNull()
+            val prio = p?.get("priority")?.asString ?: "normal"
+            val st = p?.get("status")?.asString ?: "pending"
+            val due = p?.get("due_date")?.asString ?: ""
+            Surface(shape = RoundedCornerShape(12.dp), color = HubColors.Surface, border = BorderStroke(1.dp, HubColors.Border), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(r.get("title")?.asString ?: "", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(prio.uppercase(), color = if (prio == "high") HubColors.Coral else HubColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Text("${r.get("app_id")?.asString} • $st ${if (due.isNotBlank()) "• Due $due" else ""}", color = HubColors.Mint, fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            scope.launch {
+                                runCatching {
+                                    client.request("PUT", "/api/apps/records/$id", JsonObject().apply { addProperty("status", "completed") })
+                                    onRefresh()
+                                }
+                            }
+                        }) { Text("Mark Done", color = HubColors.Mint) }
+                        TextButton(onClick = {
+                            scope.launch { runCatching { client.request("DELETE", "/api/apps/records/$id"); onRefresh() } }
+                        }) { Text("Dismiss", color = HubColors.Coral) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DynamicCalendarPlannerTab(client: HubClient, records: List<JsonObject>, gson: Gson, onStatus: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val todayStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    var selectedDate by remember { mutableStateOf(todayStr) }
+    var viewCal by remember { mutableStateOf(Calendar.getInstance()) }
+    var goal by remember { mutableStateOf("") }
+
+    val byDate = remember(records) {
+        records.filter {
+            val app = it.get("app_id")?.asString ?: ""
+            app == "aura_calendar" || app == "aura_tasks" || app == "aura_notifications"
+        }.groupBy { r ->
+            val p = runCatching { gson.fromJson(r.get("payload_json")?.asString ?: "{}", JsonObject::class.java) }.getOrNull()
+            p?.get("due_date")?.asString ?: todayStr
+        }
+    }
+
+    val year = viewCal.get(Calendar.YEAR)
+    val month = viewCal.get(Calendar.MONTH)
+    val monthTitle = SimpleDateFormat("MMMM yyyy", Locale.US).format(viewCal.time)
+    val firstDayCal = (viewCal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
+    val offset = firstDayCal.get(Calendar.DAY_OF_WEEK) - 1
+    val daysInMonth = firstDayCal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    val cells: List<Int?> = List(offset) { null } + (1..daysInMonth).map { it }
+
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Surface(shape = RoundedCornerShape(12.dp), color = HubColors.Surface, border = BorderStroke(1.dp, HubColors.Border)) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("AI Schedule Architect", fontWeight = FontWeight.Bold, color = HubColors.Mint)
+                    OutlinedTextField(value = goal, onValueChange = { goal = it }, label = { Text("Focus Goal (optional)") }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            onStatus("Framing tomorrow's schedule...")
+                            scope.launch {
+                                runCatching {
+                                    client.request("POST", "/api/apps/plan-schedule", JsonObject().apply { addProperty("horizon", "tomorrow"); addProperty("goal", goal.trim()) })
+                                    onStatus("Tomorrow framed!")
+                                }.onFailure { onStatus(it.message ?: "Failed") }
+                            }
+                        }) { Text("Frame Tomorrow") }
+                        OutlinedButton(onClick = {
+                            onStatus("Planning next month...")
+                            scope.launch {
+                                runCatching {
+                                    client.request("POST", "/api/apps/plan-schedule", JsonObject().apply { addProperty("horizon", "next_month"); addProperty("goal", goal.trim()) })
+                                    onStatus("Next month scheduled!")
+                                }.onFailure { onStatus(it.message ?: "Failed") }
+                            }
+                        }) { Text("Plan Next Month") }
+                    }
+                }
+            }
+        }
+        item {
+            Surface(shape = RoundedCornerShape(14.dp), color = HubColors.Surface, border = BorderStroke(1.dp, HubColors.Border)) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { viewCal = (viewCal.clone() as Calendar).apply { add(Calendar.MONTH, -1) } }) { Icon(Icons.Default.ChevronLeft, null) }
+                        Text(monthTitle, fontWeight = FontWeight.Bold)
+                        IconButton(onClick = { viewCal = (viewCal.clone() as Calendar).apply { add(Calendar.MONTH, 1) } }) { Icon(Icons.Default.ChevronRight, null) }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        listOf("S", "M", "T", "W", "T", "F", "S").forEach { d ->
+                            Text(d, modifier = Modifier.weight(1f), textAlign = TextAlign.Center, color = HubColors.Muted, fontSize = 12.sp)
+                        }
+                    }
+                    cells.chunked(7).forEach { week ->
+                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                            for (i in 0 until 7) {
+                                val dayNum = week.getOrNull(i)
+                                if (dayNum == null) Spacer(Modifier.weight(1f).height(38.dp))
+                                else {
+                                    val dateStr = "%04d-%02d-%02d".format(year, month + 1, dayNum)
+                                    val count = byDate[dateStr]?.size ?: 0
+                                    val isSel = dateStr == selectedDate
+                                    Surface(
+                                        modifier = Modifier.weight(1f).height(38.dp).padding(2.dp).clickable { selectedDate = dateStr },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isSel) HubColors.Indigo else Color.Transparent,
+                                        border = if (dateStr == todayStr && !isSel) BorderStroke(1.dp, HubColors.Mint) else null
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                            Text("$dayNum", fontSize = 12.sp)
+                                            if (count > 0) Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(HubColors.Amber))
+                                        }
                                     }
                                 }
-                            }) { Text("+") }
+                            }
                         }
                     }
                 }
             }
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("all", "alerts", "tasks", "pending").forEach { f ->
-                        FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.uppercase()) })
-                    }
-                }
-            }
-            items(hubItems) { r ->
-                val id = r.get("id")?.asLong ?: 0L
-                val p = runCatching { gson.fromJson(r.get("payload_json")?.asString ?: "{}", JsonObject::class.java) }.getOrNull()
-                val prio = p?.get("priority")?.asString ?: "normal"
-                val st = p?.get("status")?.asString ?: "pending"
-                val due = p?.get("due_date")?.asString ?: ""
-                Surface(shape = RoundedCornerShape(12.dp), color = HubColors.Surface, border = BorderStroke(1.dp, HubColors.Border), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(r.get("title")?.asString ?: "", fontWeight = FontWeight.SemiBold, color = HubColors.Text)
-                        Text("${r.get("app_id")?.asString} • ${prio.uppercase()} • $st ${if (due.isNotBlank()) "• Due $due" else ""}", color = HubColors.Mint, fontSize = 11.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = {
-                                scope.launch {
-                                    runCatching {
-                                        client.request("PUT", "/api/apps/records/$id", JsonObject().apply { addProperty("status", "completed") })
-                                        load()
-                                    }
-                                }
-                            }) { Text("Mark Done", color = HubColors.Mint) }
-                            TextButton(onClick = {
-                                scope.launch {
-                                    runCatching { client.request("DELETE", "/api/apps/records/$id"); load() }
-                                }
-                            }) { Text("Dismiss", color = HubColors.Coral) }
-                        }
-                    }
+        }
+        items(byDate[selectedDate] ?: emptyList()) { r ->
+            Surface(shape = RoundedCornerShape(10.dp), color = HubColors.Surface, border = BorderStroke(1.dp, HubColors.Border), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(r.get("title")?.asString ?: "", fontWeight = FontWeight.SemiBold, color = HubColors.Indigo)
+                    Text(r.get("payload_json")?.asString ?: "", color = HubColors.Muted, fontSize = 12.sp)
                 }
             }
         }

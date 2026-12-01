@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -19,6 +20,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -62,6 +66,18 @@ fun AuraCoreApp(api: AuraApiClient) {
 }
 
 @Composable
+fun AuraOrb(size: Int = 36) {
+    Box(
+        modifier = Modifier
+            .size(size.dp)
+            .clip(CircleShape)
+            .background(
+                Brush.linearGradient(listOf(AuraColors.Indigo, AuraColors.Mint, Color(0xFF9C6BFF)))
+            )
+    )
+}
+
+@Composable
 fun AuthScreen(api: AuraApiClient, onSuccess: () -> Unit) {
     val scope = rememberCoroutineScope()
     var isRegister by remember { mutableStateOf(false) }
@@ -69,7 +85,6 @@ fun AuthScreen(api: AuraApiClient, onSuccess: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var isAdmin by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
 
@@ -78,24 +93,22 @@ fun AuthScreen(api: AuraApiClient, onSuccess: () -> Unit) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text("AURA CORE", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = AuraColors.Indigo)
-        Text("Personal AI OS • Exclusive Account & Special Vault", color = AuraColors.Muted, fontSize = 13.sp)
+        AuraOrb(56)
+        Spacer(Modifier.height(12.dp))
+        Text("AURA CORE", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = AuraColors.Text)
+        Text("Your Personal AI OS • Private Brain & Special Vault", color = AuraColors.Muted, fontSize = 13.sp)
         Spacer(Modifier.height(20.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = !isRegister, onClick = { isRegister = false }, label = { Text("Sign In") })
-            FilterChip(selected = isRegister, onClick = { isRegister = true }, label = { Text("Create Brain") })
+            FilterChip(selected = isRegister, onClick = { isRegister = true }, label = { Text("Create Account") })
         }
         Spacer(Modifier.height(12.dp))
 
-        OutlinedTextField(value = serverUrl, onValueChange = { serverUrl = it }, label = { Text("Server 1 URL") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = serverUrl, onValueChange = { serverUrl = it }, label = { Text("AURA Server URL") }, modifier = Modifier.fillMaxWidth())
         if (isRegister) {
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Full Name") }, modifier = Modifier.fillMaxWidth())
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = isAdmin, onCheckedChange = { isAdmin = it })
-                Text("Register as DBMS Admin", color = AuraColors.Muted, fontSize = 13.sp)
-            }
         }
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth())
@@ -119,7 +132,6 @@ fun AuthScreen(api: AuraApiClient, onSuccess: () -> Unit) {
                             addProperty("password", password)
                             if (isRegister) {
                                 addProperty("full_name", name.trim())
-                                addProperty("role", if (isAdmin) "admin" else "user")
                                 addProperty("client_app", "aura_core")
                             }
                         }
@@ -135,7 +147,7 @@ fun AuthScreen(api: AuraApiClient, onSuccess: () -> Unit) {
                 }
             }
         ) {
-            Text(if (loading) "Connecting..." else if (isRegister) "Create Account & Provision Brain" else "Sign In")
+            Text(if (loading) "Connecting..." else if (isRegister) "Create AURA Brain" else "Sign In")
         }
         if (err.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
@@ -154,9 +166,12 @@ fun MainShell(api: AuraApiClient, statusMsg: String, onStatus: (String) -> Unit,
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = AuraColors.Surface),
                 title = {
-                    Column {
-                        Text("AURA Core", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text(api.brainId.ifBlank { "Brain Ready" }, color = AuraColors.Mint, fontSize = 11.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AuraOrb(28)
+                        Column {
+                            Text("AURA Core", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Text(api.aiIdentity.ifBlank { "Personal AI OS" }, color = AuraColors.Mint, fontSize = 11.sp)
+                        }
                     }
                 },
                 actions = {
@@ -170,8 +185,8 @@ fun MainShell(api: AuraApiClient, statusMsg: String, onStatus: (String) -> Unit,
             NavigationBar(containerColor = AuraColors.Surface) {
                 NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("Home") })
                 NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Psychology, null) }, label = { Text("Brain") })
-                NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Lock, null) }, label = { Text("Vault") })
-                NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Storage, null) }, label = { Text("Inspector") })
+                NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Shield, null) }, label = { Text("Vault") })
+                NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Tune, null) }, label = { Text("Control") })
             }
         }
     ) { pad ->
@@ -180,7 +195,7 @@ fun MainShell(api: AuraApiClient, statusMsg: String, onStatus: (String) -> Unit,
                 0 -> HomeTab(api, onStatus)
                 1 -> BrainTab(api, onStatus)
                 2 -> VaultTab(api, onStatus)
-                3 -> SettingsAndInspectorTab(api, onStatus)
+                3 -> EcosystemControlTab(api, onStatus)
             }
             if (statusMsg.isNotBlank()) {
                 Snackbar(
@@ -197,14 +212,17 @@ fun HomeTab(api: AuraApiClient, onStatus: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var summary by remember { mutableStateOf<JsonObject?>(null) }
     var timeline by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var apps by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var quickAsk by remember { mutableStateOf("") }
-    var quickReply by remember { mutableStateOf("Ask AURA anything — including your Special Document Vault.") }
+    var quickReply by remember { mutableStateOf("Ask AURA anything across your connected apps or Special Document Vault.") }
 
     LaunchedEffect(Unit) {
         runCatching {
             summary = api.request("GET", "/api/brain/summary")
-            val tl = api.request("GET", "/api/brain/timeline?limit=10")
+            val tl = api.request("GET", "/api/brain/timeline?limit=8")
             timeline = api.parseArray(tl, "timeline")
+            val ap = api.request("GET", "/api/apps")
+            apps = api.parseArray(ap, "applications")
         }.onFailure { onStatus(it.message ?: "Load failed") }
     }
 
@@ -218,7 +236,7 @@ fun HomeTab(api: AuraApiClient, onStatus: (String) -> Unit) {
             }
         }
         item {
-            AuraCard("Quick Brain Ask (Core Access)") {
+            AuraCard("Ask Your Personal Brain") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = quickAsk, onValueChange = { quickAsk = it },
@@ -246,7 +264,26 @@ fun HomeTab(api: AuraApiClient, onStatus: (String) -> Unit) {
                 Text(quickReply, color = AuraColors.Text, fontSize = 13.sp)
             }
         }
-        item { Text("Recent Brain Timeline", fontWeight = FontWeight.SemiBold, color = AuraColors.Mint) }
+        item { Text("Connected Ecosystem (${apps.size} Apps)", fontWeight = FontWeight.SemiBold, color = AuraColors.Mint) }
+        items(apps.chunked(2)) { pair ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { a ->
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        color = AuraColors.Surface,
+                        border = BorderStroke(1.dp, AuraColors.Border)
+                    ) {
+                        Column(Modifier.padding(10.dp)) {
+                            Text(a.get("name")?.asString ?: "", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = AuraColors.Indigo)
+                            Text(a.get("category")?.asString ?: "", color = AuraColors.Muted, fontSize = 11.sp)
+                        }
+                    }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+        item { Text("Recent Activity", fontWeight = FontWeight.SemiBold, color = AuraColors.Mint) }
         items(timeline) { ev ->
             AuraCard(ev.get("title")?.asString ?: "") {
                 Text(ev.get("description")?.asString ?: "", color = AuraColors.Muted, fontSize = 12.sp)
@@ -262,7 +299,7 @@ fun BrainTab(api: AuraApiClient, onStatus: (String) -> Unit) {
     var search by remember { mutableStateOf("") }
     var memories by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var chatMsg by remember { mutableStateOf("") }
-    var chatReply by remember { mutableStateOf("") }
+    val messages = remember { mutableStateListOf<Pair<String, String>>() }
     var pendingConfirmToken by remember { mutableStateOf("") }
     var pendingConfirmMsg by remember { mutableStateOf("") }
 
@@ -282,14 +319,13 @@ fun BrainTab(api: AuraApiClient, onStatus: (String) -> Unit) {
             text = { Text(pendingConfirmMsg) },
             confirmButton = {
                 Button(colors = ButtonDefaults.buttonColors(containerColor = AuraColors.Coral), onClick = {
-                    val tok = pendingConfirmToken
-                    pendingConfirmToken = ""
+                    val tok = pendingConfirmToken; pendingConfirmToken = ""
                     scope.launch {
                         runCatching {
                             api.request("POST", "/api/brain/chat/confirm", JsonObject().apply {
                                 addProperty("confirmation_token", tok)
                             })
-                            chatReply = "Confirmed & verified deleted from SQLite."
+                            messages.add("assistant" to "Confirmed and deleted from your Brain.")
                             refresh()
                         }.onFailure { onStatus(it.message ?: "Delete failed") }
                     }
@@ -301,20 +337,30 @@ fun BrainTab(api: AuraApiClient, onStatus: (String) -> Unit) {
 
     LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            AuraCard("AI Brain Chat") {
+            AuraCard("Conversational Brain") {
+                messages.takeLast(6).forEach { (role, text) ->
+                    val isUser = role == "user"
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isUser) Color(0xFF1D2C4F) else AuraColors.SurfaceAlt
+                    ) {
+                        Text(text, modifier = Modifier.padding(10.dp), fontSize = 13.sp, color = AuraColors.Text)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = chatMsg, onValueChange = { chatMsg = it }, placeholder = { Text("Modify, search or ask Brain...") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = chatMsg, onValueChange = { chatMsg = it }, placeholder = { Text("Ask or manage your Brain...") }, modifier = Modifier.weight(1f))
                     Button(onClick = {
                         val m = chatMsg.trim()
                         if (m.isEmpty()) return@Button
-                        chatMsg = ""; chatReply = "Processing..."
+                        chatMsg = ""; messages.add("user" to m)
                         scope.launch {
                             runCatching {
                                 val res = api.request("POST", "/api/brain/chat", JsonObject().apply {
-                                    addProperty("message", m)
-                                    addProperty("source_app", "aura_core")
+                                    addProperty("message", m); addProperty("source_app", "aura_core")
                                 })
-                                chatReply = res.get("reply")?.asString ?: ""
+                                messages.add("assistant" to (res.get("reply")?.asString ?: ""))
                                 val pc = res.getAsJsonObject("pending_confirmation")
                                 val tok = pc?.get("confirmation_token")?.asString ?: ""
                                 if (tok.isNotBlank()) {
@@ -322,13 +368,9 @@ fun BrainTab(api: AuraApiClient, onStatus: (String) -> Unit) {
                                     pendingConfirmMsg = pc.get("message")?.asString ?: "Confirm?"
                                 }
                                 refresh()
-                            }.onFailure { chatReply = "Error: ${it.message}" }
+                            }.onFailure { messages.add("assistant" to "Error: ${it.message}") }
                         }
                     }) { Text("Send") }
-                }
-                if (chatReply.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(chatReply, color = AuraColors.Mint, fontSize = 13.sp)
                 }
             }
         }
@@ -340,14 +382,12 @@ fun BrainTab(api: AuraApiClient, onStatus: (String) -> Unit) {
         }
         items(memories) { m ->
             val id = m.get("id")?.asLong ?: 0L
-            AuraCard("#$id ${m.get("title")?.asString ?: ""}") {
+            AuraCard(m.get("title")?.asString ?: "") {
                 Text(m.get("content")?.asString ?: "", color = AuraColors.Text, fontSize = 13.sp)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("${m.get("category")?.asString} • ${m.get("memory_type")?.asString}", color = AuraColors.Muted, fontSize = 11.sp)
+                    Text("${m.get("category")?.asString} • ${m.get("source_app")?.asString}", color = AuraColors.Muted, fontSize = 11.sp)
                     TextButton(onClick = {
-                        scope.launch {
-                            runCatching { api.request("DELETE", "/api/brain/memories/$id"); refresh() }
-                        }
+                        scope.launch { runCatching { api.request("DELETE", "/api/brain/memories/$id"); refresh() } }
                     }) { Text("Delete", color = AuraColors.Coral) }
                 }
             }
@@ -364,9 +404,7 @@ fun VaultTab(api: AuraApiClient, onStatus: (String) -> Unit) {
     var docDetails by remember { mutableStateOf("") }
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        selectedUri = uri
-    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> selectedUri = uri }
 
     fun loadDocs() = scope.launch {
         runCatching {
@@ -380,15 +418,15 @@ fun VaultTab(api: AuraApiClient, onStatus: (String) -> Unit) {
     LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             AuraCard("Special Document Vault (Core Exclusive)") {
-                Text("Upload Aadhaar, PAN, Passport, or Land Deeds. Locked to AURA Core only.", color = AuraColors.Muted, fontSize = 12.sp)
+                Text("Store Aadhaar, PAN, Passport, or Land Deeds. Other AURA apps cannot view or query these.", color = AuraColors.Muted, fontSize = 12.sp)
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(value = docLabel, onValueChange = { docLabel = it }, label = { Text("Document Label (e.g. Aadhaar Card)") }, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(6.dp))
-                OutlinedTextField(value = docDetails, onValueChange = { docDetails = it }, label = { Text("Key Info / Number") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = docDetails, onValueChange = { docDetails = it }, label = { Text("Key Info / Number (for AI Q&A)") }, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { picker.launch("*/*") }) {
-                        Text(if (selectedUri == null) "Pick Photo / PDF" else "File Selected ✓")
+                        Text(if (selectedUri == null) "Pick Photo / PDF" else "Selected ✓")
                     }
                     Button(onClick = {
                         val uri = selectedUri ?: return@Button
@@ -413,55 +451,41 @@ fun VaultTab(api: AuraApiClient, onStatus: (String) -> Unit) {
                 }
             }
         }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
-                    scope.launch {
-                        runCatching {
-                            val r = api.request("POST", "/api/vault/backup")
-                            onStatus("Backup: ${r.get("backup_file")?.asString}")
-                        }
-                    }
-                }) { Text("SQLite Backup") }
-                OutlinedButton(onClick = {
-                    scope.launch {
-                        runCatching {
-                            val r = api.request("POST", "/api/vault/export")
-                            onStatus("Exported: ${r.get("export_file")?.asString}")
-                        }
-                    }
-                }) { Text("Export JSON") }
-            }
-        }
         items(docs) { d ->
-            AuraCard("#${d.get("id")?.asLong} ${d.get("filename")?.asString ?: ""}") {
-                Text("${d.get("category")?.asString} • ${d.get("size_bytes")?.asLong} bytes", color = AuraColors.Mint, fontSize = 12.sp)
+            val id = d.get("id")?.asLong ?: 0L
+            val isSpecial = d.get("category")?.asString == "SpecialVault"
+            AuraCard(d.get("filename")?.asString ?: "") {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("${d.get("category")?.asString} • ${d.get("size_bytes")?.asLong} B", color = if (isSpecial) AuraColors.Amber else AuraColors.Mint, fontSize = 12.sp)
+                    TextButton(onClick = {
+                        scope.launch { runCatching { api.request("DELETE", "/api/vault/documents/$id"); loadDocs() } }
+                    }) { Text("Delete", color = AuraColors.Coral) }
+                }
             }
         }
     }
 }
 
 @Composable
-fun SettingsAndInspectorTab(api: AuraApiClient, onStatus: (String) -> Unit) {
+fun EcosystemControlTab(api: AuraApiClient, onStatus: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var provider by remember { mutableStateOf("groq") }
     var model by remember { mutableStateOf("llama-3.3-70b-versatile") }
     var apiKey by remember { mutableStateOf("") }
-    var tables by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
-    var activity by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var apps by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
 
-    LaunchedEffect(Unit) {
+    fun loadApps() = scope.launch {
         runCatching {
-            val t = api.request("GET", "/api/inspector/my-brain/tables")
-            tables = api.parseArray(t, "tables")
-            val a = api.request("GET", "/api/inspector/my-brain/activity?limit=15")
-            activity = api.parseArray(a, "ai_operations")
+            val res = api.request("GET", "/api/apps")
+            apps = api.parseArray(res, "applications")
         }
     }
 
+    LaunchedEffect(Unit) { loadApps() }
+
     LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            AuraCard("External AI Provider (Encrypted AES-256-GCM)") {
+            AuraCard("External AI Provider (AES-256-GCM Encrypted)") {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("groq", "openai", "gemini").forEach { p ->
                         FilterChip(selected = provider == p, onClick = {
@@ -498,17 +522,43 @@ fun SettingsAndInspectorTab(api: AuraApiClient, onStatus: (String) -> Unit) {
                 }) { Text("Save AI Key") }
             }
         }
-        item { Text("Database Inspector — SQLite Tables (${tables.size})", fontWeight = FontWeight.Bold, color = AuraColors.Mint) }
-        items(tables) { t ->
-            AuraCard(t.get("name")?.asString ?: "") {
-                Text("Rows: ${t.get("row_count")?.asLong ?: 0}", color = AuraColors.Indigo, fontSize = 12.sp)
-            }
-        }
-        item { Text("Recent Executed SQL Activity", fontWeight = FontWeight.Bold, color = AuraColors.Mint) }
-        items(activity) { op ->
-            AuraCard("${op.get("operation_type")?.asString} • ${op.get("target_table")?.asString}") {
-                Text(op.get("executed_sql")?.asString ?: "", color = AuraColors.Text, fontSize = 11.sp)
-                Text("Status: ${op.get("verification_status")?.asString} (${op.get("affected_rows")?.asInt} rows)", color = AuraColors.Mint, fontSize = 11.sp)
+        item { Text("App Vault Permissions", fontWeight = FontWeight.Bold, color = AuraColors.Mint) }
+        items(apps) { app ->
+            val appId = app.get("app_id")?.asString ?: ""
+            var canRead by remember(app) { mutableStateOf(app.get("can_read")?.asString != "0") }
+            var canWrite by remember(app) { mutableStateOf(app.get("can_write")?.asString != "0") }
+            AuraCard(app.get("name")?.asString ?: appId) {
+                Text(app.get("description")?.asString ?: "", color = AuraColors.Muted, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = canRead, onCheckedChange = { v ->
+                            canRead = v
+                            scope.launch {
+                                runCatching {
+                                    api.request("PUT", "/api/apps/$appId/permissions", JsonObject().apply {
+                                        addProperty("can_read", canRead); addProperty("can_write", canWrite)
+                                    })
+                                }
+                            }
+                        })
+                        Spacer(Modifier.width(4.dp))
+                        Text("Read", fontSize = 12.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = canWrite, onCheckedChange = { v ->
+                            canWrite = v
+                            scope.launch {
+                                runCatching {
+                                    api.request("PUT", "/api/apps/$appId/permissions", JsonObject().apply {
+                                        addProperty("can_read", canRead); addProperty("can_write", canWrite)
+                                    })
+                                }
+                            }
+                        })
+                        Spacer(Modifier.width(4.dp))
+                        Text("Write", fontSize = 12.sp)
+                    }
+                }
             }
         }
     }
