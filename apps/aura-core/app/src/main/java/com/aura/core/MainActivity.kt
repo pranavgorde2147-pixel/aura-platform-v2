@@ -1293,9 +1293,26 @@ fun SettingsScreen(
 ) {
     val scope = rememberCoroutineScope()
     var serverUrl by remember { mutableStateOf(api.baseUrl) }
-    var provider by remember { mutableStateOf("gemini") }
+    var provider by remember { mutableStateOf(api.getCachedJson("ai_provider") ?: "gemini") }
+    var modelName by remember { mutableStateOf(api.getCachedJson("ai_model") ?: "gemini-2.5-flash") }
     var apiKey by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        runCatching {
+            val res = api.request("GET", "/api/settings/ai-provider")
+            val p = res.get("provider")?.asString
+            val m = res.get("model")?.asString
+            if (!p.isNullOrBlank()) {
+                provider = p
+                api.cacheJson("ai_provider", p)
+            }
+            if (!m.isNullOrBlank()) {
+                modelName = m
+                api.cacheJson("ai_model", m)
+            }
+        }
+    }
 
     SubScreenScaffold(title = "AI & Account Settings", onBack = onBack) { padding ->
         Column(
@@ -1315,14 +1332,21 @@ fun SettingsScreen(
             OutlinedTextField(
                 value = provider,
                 onValueChange = { provider = it },
-                label = { Text("AI Provider (gemini / groq / openai / ollama)") },
+                label = { Text("AI Provider (gemini / groq / openai / anthropic)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = modelName,
+                onValueChange = { modelName = it },
+                label = { Text("Model Name (e.g., gemini-2.5-flash, gpt-4o-mini)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
                 value = apiKey,
                 onValueChange = { apiKey = it },
-                label = { Text("Encrypted AI API Key") },
+                label = { Text("Encrypted AI API Key (leave blank to keep existing)") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth()
@@ -1333,15 +1357,18 @@ fun SettingsScreen(
                     scope.launch {
                         runCatching {
                             api.baseUrl = serverUrl.trim()
-                            if (apiKey.isNotBlank()) {
-                                api.request("PUT", "/api/settings/ai-provider", JsonObject().apply {
-                                    addProperty("provider", provider.trim())
-                                    addProperty("api_key", apiKey.trim())
-                                })
-                                apiKey = ""
-                            }
-                            onProviderUpdated(provider.trim())
-                            status = "Settings saved"
+                            val cleanProvider = provider.trim().ifBlank { "gemini" }
+                            val cleanModel = modelName.trim()
+                            api.cacheJson("ai_provider", cleanProvider)
+                            api.cacheJson("ai_model", cleanModel)
+                            api.request("PUT", "/api/settings/ai-provider", JsonObject().apply {
+                                addProperty("provider", cleanProvider)
+                                if (cleanModel.isNotBlank()) addProperty("model", cleanModel)
+                                if (apiKey.isNotBlank()) addProperty("api_key", apiKey.trim())
+                            })
+                            apiKey = ""
+                            onProviderUpdated(cleanModel.ifBlank { cleanProvider })
+                            status = "Settings saved ($cleanProvider / $cleanModel)"
                         }.onFailure { status = it.message ?: "Save failed" }
                     }
                 },
