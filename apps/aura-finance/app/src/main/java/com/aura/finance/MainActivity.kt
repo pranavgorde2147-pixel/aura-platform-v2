@@ -93,8 +93,16 @@ class FinanceClient(context: Context) {
         val resp = http.newCall(builder.build()).execute()
         val raw = resp.body?.string() ?: "{}"
         val obj = runCatching { gson.fromJson(raw, JsonObject::class.java) }.getOrNull() ?: JsonObject()
-        if (!resp.isSuccessful) throw RuntimeException(obj.get("error")?.asString ?: "HTTP ${resp.code}")
-        obj
+        if (!resp.isSuccessful || obj.get("ok")?.asBoolean == false) {
+            val errEl = obj.get("error")
+            val msg = when {
+                errEl != null && errEl.isJsonObject -> errEl.asJsonObject.get("message")?.asString
+                errEl != null && errEl.isJsonPrimitive -> errEl.asString
+                else -> null
+            } ?: "HTTP ${resp.code}"
+            throw RuntimeException(msg)
+        }
+        if (obj.has("data") && obj.get("data").isJsonObject) obj.getAsJsonObject("data") else obj
     }
 
     suspend fun uploadReceipt(filename: String, mime: String, bytes: ByteArray): JsonObject = withContext(Dispatchers.IO) {
@@ -106,8 +114,16 @@ class FinanceClient(context: Context) {
         val resp = http.newCall(req).execute()
         val raw = resp.body?.string() ?: "{}"
         val obj = runCatching { gson.fromJson(raw, JsonObject::class.java) }.getOrNull() ?: JsonObject()
-        if (!resp.isSuccessful) throw RuntimeException(obj.get("error")?.asString ?: "Upload failed")
-        obj
+        if (!resp.isSuccessful || obj.get("ok")?.asBoolean == false) {
+            val errEl = obj.get("error")
+            val msg = when {
+                errEl != null && errEl.isJsonObject -> errEl.asJsonObject.get("message")?.asString
+                errEl != null && errEl.isJsonPrimitive -> errEl.asString
+                else -> null
+            } ?: "Upload failed"
+            throw RuntimeException(msg)
+        }
+        if (obj.has("data") && obj.get("data").isJsonObject) obj.getAsJsonObject("data") else obj
     }
 
     fun parseArray(obj: JsonObject, key: String): List<JsonObject> {
