@@ -1139,7 +1139,8 @@ fun EcosystemControlScreen(api: AuraApiClient, onBack: () -> Unit) {
         scope.launch {
             runCatching {
                 val res = api.request("GET", "/api/apps")
-                apps = api.parseArray(res, "apps")
+                val list = api.parseArray(res, "applications")
+                apps = if (list.isNotEmpty()) list else api.parseArray(res, "apps")
             }.onFailure { status = it.message ?: "Failed to load apps" }
         }
     }
@@ -1218,8 +1219,8 @@ fun EcosystemControlScreen(api: AuraApiClient, onBack: () -> Unit) {
                                     scope.launch {
                                         runCatching {
                                             api.request("PUT", "/api/apps/$appId/permissions", JsonObject().apply {
-                                                addProperty("can_read_brain", next)
-                                                addProperty("can_write_brain", canWrite)
+                                                addProperty("can_read", next)
+                                                addProperty("can_write", canWrite)
                                             })
                                             loadApps()
                                         }
@@ -1239,8 +1240,8 @@ fun EcosystemControlScreen(api: AuraApiClient, onBack: () -> Unit) {
                                     scope.launch {
                                         runCatching {
                                             api.request("PUT", "/api/apps/$appId/permissions", JsonObject().apply {
-                                                addProperty("can_read_brain", canRead)
-                                                addProperty("can_write_brain", next)
+                                                addProperty("can_read", canRead)
+                                                addProperty("can_write", next)
                                             })
                                             loadApps()
                                         }
@@ -1332,8 +1333,8 @@ fun AppVaultDetailScreen(
                                 scope.launch {
                                     runCatching {
                                         api.request("PUT", "/api/apps/$appId/permissions", JsonObject().apply {
-                                            addProperty("can_read_brain", next)
-                                            addProperty("can_write_brain", canWrite)
+                                            addProperty("can_read", next)
+                                            addProperty("can_write", canWrite)
                                         })
                                         onPermissionsChanged()
                                     }
@@ -1347,8 +1348,8 @@ fun AppVaultDetailScreen(
                                 scope.launch {
                                     runCatching {
                                         api.request("PUT", "/api/apps/$appId/permissions", JsonObject().apply {
-                                            addProperty("can_read_brain", canRead)
-                                            addProperty("can_write_brain", next)
+                                            addProperty("can_read", canRead)
+                                            addProperty("can_write", next)
                                         })
                                         onPermissionsChanged()
                                     }

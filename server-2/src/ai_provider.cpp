@@ -129,25 +129,35 @@ class GeminiProvider final : public IAIProvider {
 
     std::string system_text;
     nlohmann::json contents = nlohmann::json::array();
+    auto push_gemini_msg = [&](const std::string& role, const nlohmann::json& parts) {
+      if (parts.empty()) return;
+      if (!contents.empty() && contents.back().value("role", "") == role) {
+        for (const auto& p : parts) {
+          contents.back()["parts"].push_back(p);
+        }
+      } else {
+        contents.push_back({{"role", role}, {"parts", parts}});
+      }
+    };
     for (const auto& m : messages) {
       if (m.role == "system") {
         system_text += m.content + "\n";
       } else if (m.role == "user") {
-        contents.push_back({{"role", "user"}, {"parts", {{{"text", m.content}}}}});
+        if (!m.content.empty()) {
+          push_gemini_msg("user", nlohmann::json::array({{{"text", m.content}}}));
+        }
       } else if (m.role == "assistant") {
         nlohmann::json parts = nlohmann::json::array();
         if (!m.content.empty()) parts.push_back({{"text", m.content}});
         for (const auto& tc : m.tool_calls) {
           parts.push_back({{"functionCall", {{"name", tc.name}, {"args", tc.arguments}}}});
         }
-        contents.push_back({{"role", "model"}, {"parts", parts}});
+        push_gemini_msg("model", parts);
       } else if (m.role == "tool") {
         nlohmann::json resp_obj = nlohmann::json::parse(m.content, nullptr, false);
         if (resp_obj.is_discarded()) resp_obj = {{"result", m.content}};
-        contents.push_back({{"role", "user"},
-                            {"parts",
-                             {{{"functionResponse",
-                                {{"name", m.name}, {"response", resp_obj}}}}}}});
+        push_gemini_msg("user", nlohmann::json::array({{{"functionResponse",
+                                                         {{"name", m.name}, {"response", resp_obj}}}}}));
       }
     }
 
