@@ -456,6 +456,56 @@ ToolExecutionResult ToolExecutor::execute(const std::string& user_id,
     return res;
   }
 
+  if (tool_name == "update_app_record") {
+    long long rec_id = args.value("record_id", 0LL);
+    if (rec_id <= 0) {
+      res.error_code = "INVALID_RECORD_ID";
+      res.error_message = "record_id is required";
+      return res;
+    }
+    auto r = brain_.put_json("/internal/brains/" + brain_id + "/app-records/" + std::to_string(rec_id), user_id, args);
+    if (!r.ok()) {
+      res.error_code = "UPDATE_APP_RECORD_FAILED";
+      res.error_message = "Could not update app record";
+      return res;
+    }
+    res.ok = true;
+    res.output = r.json_or_empty().value("data", nlohmann::json::object());
+    return res;
+  }
+
+  if (tool_name == "delete_app_record") {
+    long long rec_id = args.value("record_id", 0LL);
+    if (rec_id <= 0) {
+      res.error_code = "INVALID_RECORD_ID";
+      res.error_message = "record_id is required";
+      return res;
+    }
+    bool confirmed = args.value("confirmed", false);
+    if (!confirmed) {
+      std::string token = create_confirmation(user_id, brain_id, tool_name, args, {{"record_id", rec_id}}, user_request);
+      res.confirmation_required = true;
+      res.pending_confirmation = {
+          {"confirmation_token", token},
+          {"action", "delete_app_record"},
+          {"target_table", "application_records"},
+          {"target_record_id", rec_id},
+          {"message", "Please confirm deleting app record #" + std::to_string(rec_id) + "."},
+      };
+      res.output = {{"status", "CONFIRMATION_REQUIRED"}, {"pending_confirmation", res.pending_confirmation}};
+      return res;
+    }
+    auto r = brain_.del("/internal/brains/" + brain_id + "/app-records/" + std::to_string(rec_id), user_id);
+    if (!r.ok()) {
+      res.error_code = "DELETE_APP_RECORD_FAILED";
+      res.error_message = "Could not delete app record";
+      return res;
+    }
+    res.ok = true;
+    res.output = r.json_or_empty().value("data", nlohmann::json::object());
+    return res;
+  }
+
   if (tool_name == "get_timeline") {
     int limit = args.value("limit", 30);
     auto r = brain_.get("/internal/brains/" + brain_id + "/timeline?limit=" + std::to_string(limit), user_id);
