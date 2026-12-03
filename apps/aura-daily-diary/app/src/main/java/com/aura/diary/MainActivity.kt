@@ -50,9 +50,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -118,6 +121,77 @@ class DiaryClient(context: Context) {
     var localBuffer: String
         get() = prefs.getString("voice_buffer", "") ?: ""
         set(v) = prefs.edit().putString("voice_buffer", v).apply()
+
+    var sttProvider: String
+        get() = prefs.getString("stt_provider", "groq") ?: "groq"
+        set(v) = prefs.edit().putString("stt_provider", v).apply()
+
+    var sttApiKey: String
+        get() = prefs.getString("stt_api_key", "") ?: ""
+        set(v) = prefs.edit().putString("stt_api_key", v.trim()).apply()
+
+    suspend fun transcribeAudioFile(audioFile: File): String = withContext(Dispatchers.IO) {
+        val key = sttApiKey
+        if (key.isBlank()) throw IllegalStateException("No STT API key configured")
+
+        when (sttProvider) {
+            "gemini" -> {
+                val b64 = android.util.Base64.encodeToString(audioFile.readBytes(), android.util.Base64.NO_WRAP)
+                val payload = mapOf(
+                    "contents" to listOf(
+                        mapOf(
+                            "parts" to listOf(
+                                mapOf("text" to "Transcribe this voice recording accurately into plain text. Return only the spoken words."),
+                                mapOf("inline_data" to mapOf("mime_type" to "audio/mp4", "data" to b64))
+                            )
+                        )
+                    )
+                )
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$key")
+                    .post(gson.toJson(payload).toRequestBody("application/json".toMediaType()))
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string() ?: "{}"
+                    val obj = runCatching { gson.fromJson(raw, JsonObject::class.java) }.getOrNull() ?: JsonObject()
+                    if (!resp.isSuccessful) {
+                        val msg = obj.getAsJsonObject("error")?.get("message")?.asString ?: "Gemini STT HTTP ${resp.code}"
+                        throw RuntimeException(msg)
+                    }
+                    obj.getAsJsonArray("candidates")
+                        ?.firstOrNull()?.asJsonObject
+                        ?.getAsJsonObject("content")
+                        ?.getAsJsonArray("parts")
+                        ?.firstOrNull()?.asJsonObject
+                        ?.get("text")?.asString?.trim() ?: ""
+                }
+            }
+            else -> {
+                val isOpenAi = sttProvider == "openai"
+                val url = if (isOpenAi) "https://api.openai.com/v1/audio/transcriptions"
+                          else "https://api.groq.com/openai/v1/audio/transcriptions"
+                val model = if (isOpenAi) "whisper-1" else "whisper-large-v3-turbo"
+                val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                    .addFormDataPart("file", audioFile.name, audioFile.asRequestBody("audio/mp4".toMediaType()))
+                    .addFormDataPart("model", model)
+                    .build()
+                val req = Request.Builder()
+                    .url(url)
+                    .addHeader("Authorization", "Bearer $key")
+                    .post(body)
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string() ?: "{}"
+                    val obj = runCatching { gson.fromJson(raw, JsonObject::class.java) }.getOrNull() ?: JsonObject()
+                    if (!resp.isSuccessful) {
+                        val msg = obj.getAsJsonObject("error")?.get("message")?.asString ?: "Whisper STT HTTP ${resp.code}"
+                        throw RuntimeException(msg)
+                    }
+                    obj.get("text")?.asString?.trim() ?: ""
+                }
+            }
+        }
+    }
 
     suspend fun request(method: String, path: String, bodyObj: Any? = null): JsonObject = withContext(Dispatchers.IO) {
         val reqBody = bodyObj?.let { gson.toJson(it).toRequestBody("application/json".toMediaType()) }
@@ -829,6 +903,55 @@ fun DiaryVoiceScreen(client: DiaryClient, onRefresh: () -> Unit, onBack: () -> U
                             colors = ButtonDefaults.buttonColors(containerColor = DiaryColors.Emerald),
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Send to AI & Save Summary") }
+                    }
+                }
+            }
+
+            item {
+                var sttProv by remember { mutableStateOf(client.sttProvider) }
+                var sttKey by remember { mutableStateOf(client.sttApiKey) }
+                var sttSavedMsg by remember { mutableStateOf("") }
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = DiaryColors.Surface),
+                    border = BorderStroke(1.dp, DiaryColors.Border),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Voice-to-Text Tool (Internet STT)", color = DiaryColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(
+                            "Records up to 5-min chunks (.m4a), converts via Groq Whisper / Gemini / OpenAI over internet, and auto-deletes the audio.",
+                            color = DiaryColors.Muted,
+                            fontSize = 11.sp
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("groq" to "Groq", "gemini" to "Gemini", "openai" to "OpenAI", "device" to "Device").forEach { (id, lbl) ->
+                                FilterChip(
+                                    selected = sttProv == id,
+                                    onClick = { sttProv = id },
+                                    label = { Text(lbl, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        if (sttProv != "device") {
+                            OutlinedTextField(
+                                value = sttKey,
+                                onValueChange = { sttKey = it },
+                                label = { Text("${sttProv.uppercase()} API Key") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (sttSavedMsg.isNotBlank()) Text(sttSavedMsg, color = DiaryColors.Mint, fontSize = 11.sp)
+                        OutlinedButton(
+                            onClick = {
+                                client.sttProvider = sttProv
+                                client.sttApiKey = sttKey
+                                sttSavedMsg = "Saved ($sttProv)"
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Save Voice-to-Text Tool") }
                     }
                 }
             }

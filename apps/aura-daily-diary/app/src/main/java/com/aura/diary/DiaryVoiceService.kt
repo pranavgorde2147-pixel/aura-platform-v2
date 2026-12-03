@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -50,8 +52,8 @@ class DiaryVoiceService : Service() {
 
         private const val CHANNEL_ID = "aura_diary_voice_channel"
         private const val NOTIF_ID = 4102
-        private const val SEGMENT_LIMIT_SEC = 300 // 5 minutes background rotation
-        private const val AUTO_HOUR_SYNC_SEC = 3600 // 1 hour auto-send
+        private const val SEGMENT_LIMIT_SEC = 300 // 5-minute background rotation
+        private const val AUTO_HOUR_SYNC_SEC = 3600 // 1-hour auto-send
 
         private val _state = MutableStateFlow(VoiceAgentUiState())
         val state: StateFlow<VoiceAgentUiState> = _state.asStateFlow()
@@ -82,10 +84,13 @@ class DiaryVoiceService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var client: DiaryClient
     private var recognizer: SpeechRecognizer? = null
+    private var mediaRecorder: MediaRecorder? = null
+    private var currentAudioFile: File? = null
     private var timerJob: Job? = null
     private var sessionStartMs = 0L
     private var segmentStartMs = 0L
     private var hourStartMs = 0L
+    private var usingCloudStt = false
 
     @Volatile
     private var keepListening = false
@@ -118,7 +123,7 @@ class DiaryVoiceService : Service() {
                 return START_STICKY
             }
             else -> {
-                startForeground(NOTIF_ID, buildNotification("Listening in background..."))
+                startForeground(NOTIF_ID, buildNotification("Recording in background..."))
                 if (!keepListening) {
                     beginListening()
                 }
@@ -133,55 +138,142 @@ class DiaryVoiceService : Service() {
         sessionStartMs = now
         segmentStartMs = now
         hourStartMs = now
+        usingCloudStt = client.sttApiKey.isNotBlank() && client.sttProvider != "device"
+
+        val chunkDir = File(filesDir, "diary_audio_chunks").apply { mkdirs() }
+        chunkDir.listFiles()?.forEach { it.delete() }
 
         _state.value = _state.value.copy(
             isListening = true,
             elapsedSec = 0,
             livePartialText = "",
             bufferText = client.localBuffer,
-            statusText = "Listening... speak naturally"
+            statusText = if (usingCloudStt) "Recording (${client.sttProvider.uppercase()} STT ready)..." else "Listening (Device Speech)..."
         )
 
-        mainHandler.post { startRecognizerSession() }
+        if (usingCloudStt) {
+            startMediaRecorderSegment(chunkDir)
+        } else {
+            mainHandler.post { startRecognizerSession() }
+        }
 
         timerJob?.cancel()
         timerJob = serviceScope.launch {
             while (isActive && keepListening) {
-                delay(1000L)
+                delay(250L)
                 val currentMs = System.currentTimeMillis()
                 val elapsed = ((currentMs - sessionStartMs) / 1000L).toInt()
-                _state.value = _state.value.copy(elapsedSec = elapsed)
 
-                // Background 5-minute segment rotation if recording exceeds 5 minutes
+                if (usingCloudStt) {
+                    val amp = runCatching { mediaRecorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+                    val norm = (amp / 18000f).coerceIn(0f, 1f)
+                    _state.value = _state.value.copy(elapsedSec = elapsed, rmsLevel = norm)
+                } else {
+                    _state.value = _state.value.copy(elapsedSec = elapsed)
+                }
+
+                // Background 5-minute rotation if recording exceeds 5 minutes
                 if ((currentMs - segmentStartMs) / 1000L >= SEGMENT_LIMIT_SEC) {
                     segmentStartMs = currentMs
-                    flushPartialIfAny()
-                    mainHandler.post { restartRecognizerSession() }
+                    if (usingCloudStt) {
+                        val finished = stopCurrentMediaRecorder()
+                        startMediaRecorderSegment(chunkDir)
+                        if (finished != null) {
+                            serviceScope.launch { transcribeAndDelete(finished) }
+                        }
+                    } else {
+                        flushPartialIfAny()
+                        mainHandler.post { restartRecognizerSession() }
+                    }
                 }
 
                 // Auto-send to AI if continuous recording reaches 1 full hour
                 if ((currentMs - hourStartMs) / 1000L >= AUTO_HOUR_SYNC_SEC) {
                     val hourLabel = SimpleDateFormat("HH:00", Locale.getDefault()).format(Date(hourStartMs))
                     hourStartMs = currentMs
-                    flushPartialIfAny()
+                    if (usingCloudStt) {
+                        val finished = stopCurrentMediaRecorder()
+                        startMediaRecorderSegment(chunkDir)
+                        if (finished != null) transcribeAndDelete(finished)
+                    } else {
+                        flushPartialIfAny()
+                    }
                     syncBufferToServer(hourLabel)
                 }
             }
         }
     }
 
+    private fun startMediaRecorderSegment(chunkDir: File) {
+        val file = File(chunkDir, "rec_${System.currentTimeMillis()}.m4a")
+        val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(applicationContext)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
+        runCatching {
+            mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+            mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            mr.setAudioSamplingRate(16000)
+            mr.setAudioEncodingBitRate(32000)
+            mr.setOutputFile(file.absolutePath)
+            mr.prepare()
+            mr.start()
+            mediaRecorder = mr
+            currentAudioFile = file
+        }.onFailure { err ->
+            runCatching { mr.release() }
+            mediaRecorder = null
+            currentAudioFile = null
+            _state.value = _state.value.copy(statusText = "Mic error: ${err.message}")
+        }
+    }
+
+    private fun stopCurrentMediaRecorder(): File? {
+        val mr = mediaRecorder
+        val file = currentAudioFile
+        mediaRecorder = null
+        currentAudioFile = null
+        if (mr != null) {
+            runCatching { mr.stop() }
+            runCatching { mr.release() }
+        }
+        return file
+    }
+
     private fun stopListening() {
         keepListening = false
         timerJob?.cancel()
         timerJob = null
-        flushPartialIfAny()
-        mainHandler.post {
-            runCatching {
-                recognizer?.stopListening()
-                recognizer?.destroy()
+
+        if (usingCloudStt) {
+            val finished = stopCurrentMediaRecorder()
+            _state.value = _state.value.copy(
+                isListening = false,
+                rmsLevel = 0f,
+                statusText = "Converting recording to text..."
+            )
+            if (finished != null) {
+                serviceScope.launch {
+                    transcribeAndDelete(finished)
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+                return
             }
-            recognizer = null
+        } else {
+            flushPartialIfAny()
+            mainHandler.post {
+                runCatching {
+                    recognizer?.stopListening()
+                    recognizer?.destroy()
+                }
+                recognizer = null
+            }
         }
+
         _state.value = _state.value.copy(
             isListening = false,
             rmsLevel = 0f,
@@ -190,6 +282,23 @@ class DiaryVoiceService : Service() {
         )
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private suspend fun transcribeAndDelete(file: File) {
+        try {
+            if (!file.exists() || file.length() < 512) return
+            _state.value = _state.value.copy(statusText = "Converting audio via ${client.sttProvider.uppercase()}...")
+            val text = client.transcribeAudioFile(file)
+            if (text.isNotBlank()) {
+                appendConvertedText(text)
+            } else {
+                _state.value = _state.value.copy(statusText = "No speech detected in recording")
+            }
+        } catch (err: Exception) {
+            _state.value = _state.value.copy(statusText = "STT Error: ${err.message ?: "Failed"}")
+        } finally {
+            if (file.exists()) file.delete()
+        }
     }
 
     private fun flushPartialIfAny() {
@@ -209,7 +318,7 @@ class DiaryVoiceService : Service() {
         _state.value = _state.value.copy(
             bufferText = updated,
             livePartialText = "",
-            statusText = "Converted & saved to text"
+            statusText = "Converted to text & audio deleted"
         )
     }
 
@@ -219,7 +328,7 @@ class DiaryVoiceService : Service() {
 
         if (!SpeechRecognizer.isRecognitionAvailable(applicationContext)) {
             _state.value = _state.value.copy(
-                statusText = "Speech recognition service unavailable on this device"
+                statusText = "Device speech unavailable — add a Groq/Gemini key below"
             )
             return
         }
@@ -245,25 +354,18 @@ class DiaryVoiceService : Service() {
             override fun onError(error: Int) {
                 if (!keepListening) return
                 flushPartialIfAny()
-                // Silently restart recognizer for continuous background listening
                 mainHandler.postDelayed({ restartRecognizerSession() }, 350L)
             }
 
             override fun onResults(results: Bundle?) {
                 val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!best.isNullOrBlank()) {
-                    appendConvertedText(best)
-                }
-                if (keepListening) {
-                    mainHandler.postDelayed({ restartRecognizerSession() }, 150L)
-                }
+                if (!best.isNullOrBlank()) appendConvertedText(best)
+                if (keepListening) mainHandler.postDelayed({ restartRecognizerSession() }, 150L)
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
                 val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!partial.isNullOrBlank()) {
-                    _state.value = _state.value.copy(livePartialText = partial)
-                }
+                if (!partial.isNullOrBlank()) _state.value = _state.value.copy(livePartialText = partial)
             }
 
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -330,22 +432,14 @@ class DiaryVoiceService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "AURA Daily Diary Voice",
-                NotificationManager.IMPORTANCE_LOW
-            )
+            val channel = NotificationChannel(CHANNEL_ID, "AURA Daily Diary Voice", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
 
     private fun buildNotification(content: String): Notification {
-        val openIntent = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
-        )
-        val stopIntent = PendingIntent.getService(
-            this, 1, Intent(this, DiaryVoiceService::class.java).apply { action = ACTION_STOP }, PendingIntent.FLAG_IMMUTABLE
-        )
+        val openIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stopIntent = PendingIntent.getService(this, 1, Intent(this, DiaryVoiceService::class.java).apply { action = ACTION_STOP }, PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("AURA Daily Diary")
             .setContentText(content)
@@ -359,6 +453,7 @@ class DiaryVoiceService : Service() {
     override fun onDestroy() {
         keepListening = false
         timerJob?.cancel()
+        runCatching { mediaRecorder?.release() }
         mainHandler.post { runCatching { recognizer?.destroy() } }
         serviceScope.cancel()
         super.onDestroy()
