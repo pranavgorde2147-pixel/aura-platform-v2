@@ -104,6 +104,7 @@ const viewMeta = {
   vault: ['My Vault', 'Manage private documents, categories, backups & version recovery'],
   apps: ['Applications', 'Connected AURA applications sharing one permission-controlled Brain'],
   inspector: ['Database Inspector (DBMS Demo)', 'Inspect isolated user Brain SQLite schemas, records & live executed SQL'],
+  oop: ['OOP Architecture (Presentation)', 'C++17 Abstraction, Inheritance, Polymorphism, Encapsulation, RAII & Composition'],
   settings: ['AI Settings', 'External AI provider configuration (AES-256-GCM encrypted)'],
   account: ['Account & Security', 'Ownership verification, export & explicit Brain deletion'],
 };
@@ -124,6 +125,7 @@ async function switchView(name) {
   else if (name === 'vault') await Promise.all([loadDocuments(), loadVersions()]);
   else if (name === 'apps') await Promise.all([loadApps(), loadAppRecords()]);
   else if (name === 'inspector') await loadInspector();
+  else if (name === 'oop') loadOopView();
   else if (name === 'settings') await loadAiSettings();
   else if (name === 'account') await loadAccount();
 }
@@ -924,5 +926,144 @@ $('btn-delete-brain').onclick = async () => {
     $('btn-logout').click();
   } catch (err) { toast(err.message, true); }
 };
+
+// OOP ARCHITECTURE PRESENTATION
+const oopPillars = [
+  {
+    id: 'abstraction',
+    label: '1. Abstraction',
+    file: 'server-2/include/server2/ai_provider.hpp',
+    summary: 'Pure virtual interface IAIProvider hides vendor-specific HTTP/JSON details behind one uniform chat() contract.',
+    code: `class IAIProvider {
+ public:
+  virtual ~IAIProvider() = default;
+  virtual ProviderResult chat(const ProviderConfig& cfg,
+                              const std::vector<ChatMessage>& messages,
+                              const nlohmann::json& tool_schemas) = 0;
+};`
+  },
+  {
+    id: 'inheritance',
+    label: '2. Inheritance',
+    file: 'server-2/src/ai_provider.cpp & apps/aura-daily-diary/.../DiaryVoiceService.kt',
+    summary: 'OpenAIProvider, GeminiProvider, and AnthropicProvider inherit from IAIProvider. In Android, DiaryVoiceService inherits from Service and MainActivity inherits from ComponentActivity.',
+    code: `class OpenAIProvider final : public IAIProvider { ... };
+class GeminiProvider final : public IAIProvider { ... };
+class AnthropicProvider final : public IAIProvider { ... };`
+  },
+  {
+    id: 'polymorphism',
+    label: '3. Polymorphism & Factory',
+    file: 'server-2/src/ai_provider.cpp',
+    summary: 'create_provider(name) returns std::unique_ptr<IAIProvider>. Calling provider->chat(...) dynamically dispatches the right provider implementation at runtime via vtable.',
+    code: `std::unique_ptr<IAIProvider> create_provider(const std::string& provider_name) {
+  if (provider_name == "gemini") return std::make_unique<GeminiProvider>();
+  if (provider_name == "anthropic") return std::make_unique<AnthropicProvider>();
+  return std::make_unique<OpenAIProvider>();
+}`
+  },
+  {
+    id: 'encapsulation',
+    label: '4. Encapsulation',
+    file: 'server-1/platform_db.hpp, server-3/brain_db.hpp, server-3/brain_manager.hpp',
+    summary: 'Internal database handles (PGconn*, sqlite3*), mutexes, and encryption state are kept private; callers interact only through validated public methods.',
+    code: `class BrainDb {
+ public:
+  bool open(const std::string& path);
+  SqliteResult query(const std::string& sql);
+ private:
+  sqlite3* db_ = nullptr;
+  std::mutex mu_;
+};`
+  },
+  {
+    id: 'raii',
+    label: '5. RAII & Smart Pointers',
+    file: 'common/src/http_client.cpp, server-2/src/ai_provider.cpp, server-3/src/brain_db.cpp',
+    summary: 'Resources (libcurl global init, SQLite/Postgres connections, mutex locks, provider objects) are acquired in constructors and automatically released in destructors / unique_ptr.',
+    code: `struct CurlGlobalInit {
+  CurlGlobalInit() { curl_global_init(CURL_GLOBAL_DEFAULT); }
+  ~CurlGlobalInit() { curl_global_cleanup(); }
+};`
+  },
+  {
+    id: 'composition',
+    label: '6. Composition (Has-A)',
+    file: 'server-1/app.hpp, server-2/app.hpp, server-3/app.hpp',
+    summary: 'Each microservice class composes specialized helper objects instead of monolithic inheritance: Server2App has BrainClient + ToolExecutor; Server3App has BrainManager + DatabaseInspector.',
+    code: `class Server3App {
+ private:
+  BrainManager brain_manager_;
+  DatabaseInspector inspector_;
+  httplib::Server server_;
+};`
+  }
+];
+
+function renderOopPillar(pillar) {
+  $('oop-pillar-detail').innerHTML = `
+    <div class="record-item">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <strong>${escapeHtml(pillar.label)}</strong>
+        <span class="pill subtle"><code>${escapeHtml(pillar.file)}</code></span>
+      </div>
+      <p style="margin:8px 0;">${escapeHtml(pillar.summary)}</p>
+      <pre style="padding:12px;border-radius:10px;background:#0a0f18;border:1px solid #22304a;color:#e8eefc;font-size:12px;overflow-x:auto;">${escapeHtml(pillar.code)}</pre>
+    </div>
+  `;
+}
+
+function loadOopView() {
+  const btnWrap = $('oop-pillars-buttons');
+  btnWrap.innerHTML = '';
+  oopPillars.forEach((p, idx) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = idx === 0 ? 'btn-primary' : 'btn-secondary';
+    b.textContent = p.label;
+    b.onclick = () => {
+      btnWrap.querySelectorAll('button').forEach((x) => (x.className = 'btn-secondary'));
+      b.className = 'btn-primary';
+      renderOopPillar(p);
+    };
+    btnWrap.appendChild(b);
+  });
+  renderOopPillar(oopPillars[0]);
+
+  const classMap = [
+    ['common/ :: HttpClient, Logger, Config, AuthContext', 'Shared reusable C++ utility & value-object layer across all 3 servers.'],
+    ['server-1/ :: Server1App -> PlatformDb', 'API Gateway, JWT auth, RBAC permissions, PostgreSQL/SQLite platform registry.'],
+    ['server-2/ :: Server2App -> IAIProvider, ToolExecutor, BrainClient', 'Polymorphic AI orchestration & tool-call confirmation engine.'],
+    ['server-3/ :: Server3App -> BrainManager, BrainDb, DatabaseInspector', 'Isolated per-user SQLite Brain storage, transactions & metadata introspection.'],
+    ['apps/ :: MainActivity, DiaryVoiceService, *Client', '7 Jetpack Compose Android apps using inheritance, encapsulation & data classes.']
+  ];
+  $('oop-class-map').innerHTML = classMap.map(([cls, desc]) => `
+    <div class="record-item">
+      <strong><code>${escapeHtml(cls)}</code></strong>
+      <div class="muted">${escapeHtml(desc)}</div>
+    </div>
+  `).join('');
+
+  const runSim = () => {
+    const p = $('oop-sim-provider').value;
+    const cls = p === 'gemini' ? 'GeminiProvider' : p === 'anthropic' ? 'AnthropicProvider' : 'OpenAIProvider';
+    const endpoint = p === 'gemini'
+      ? 'generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
+      : p === 'anthropic'
+        ? 'api.anthropic.com/v1/messages'
+        : 'api.openai.com/v1/chat/completions';
+    $('oop-sim-output').textContent =
+`1. Server2App receives /internal/ai/chat (provider = "${p}")
+2. Calls factory: std::unique_ptr<IAIProvider> ai = create_provider("${p}");
+3. Factory allocates: std::make_unique<${cls}>()
+4. Virtual call: ai->chat(cfg, messages, tool_schemas)
+5. vtable resolves -> ${cls}::chat(...) override
+6. Adapter formats payload for ${endpoint}
+7. Returns uniform ProviderResult{ok, assistant_text, tool_calls}
+8. Scope exits -> ~unique_ptr() safely destroys ${cls} (RAII)`;
+  };
+  $('btn-oop-simulate').onclick = runSim;
+  runSim();
+}
 
 if (state.token) bootApp();

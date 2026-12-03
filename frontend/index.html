@@ -61,6 +61,7 @@
         <button class="nav-btn" data-view="vault">My Vault</button>
         <button class="nav-btn" data-view="apps">Applications</button>
         <button class="nav-btn" data-view="inspector">Database Inspector</button>
+        <button class="nav-btn" data-view="oop">OOP Architecture</button>
         <button class="nav-btn" data-view="settings">AI Settings</button>
         <button class="nav-btn" data-view="account">Account &amp; Security</button>
       </nav>
@@ -361,6 +362,42 @@
           </div>
           <p class="muted">Shows real executed SQL operations, affected rows, before/after snapshots, and verification status.</p>
           <div id="inspector-activity-list" class="record-list"></div>
+        </div>
+      </section>
+
+      <!-- OOP ARCHITECTURE PRESENTATION VIEW -->
+      <section id="view-oop" class="view">
+        <div class="card">
+          <div class="card-header-row">
+            <h3>A. Object-Oriented Programming (OOP) Pillars in AURA</h3>
+            <span class="pill subtle">C++17 + Kotlin</span>
+          </div>
+          <p class="muted">Click any OOP concept below to inspect the exact classes, files, and real code used in AURA.</p>
+          <div id="oop-pillars-buttons" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;"></div>
+          <div id="oop-pillar-detail" style="margin-top:14px;"></div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h3>B. Runtime Polymorphism &amp; Factory Simulator</h3>
+            <p class="muted">Demonstrates <code>create_provider()</code> returning <code>std::unique_ptr&lt;IAIProvider&gt;</code> and dispatching <code>chat()</code> via virtual table (vtable).</p>
+            <div class="stack-form" style="margin-top:10px;">
+              <label>Select Concrete Subclass
+                <select id="oop-sim-provider">
+                  <option value="openai">OpenAIProvider (final : public IAIProvider)</option>
+                  <option value="gemini">GeminiProvider (final : public IAIProvider)</option>
+                  <option value="anthropic">AnthropicProvider (final : public IAIProvider)</option>
+                </select>
+              </label>
+              <button id="btn-oop-simulate" class="btn-primary" type="button">Trace Virtual Dispatch</button>
+            </div>
+            <pre id="oop-sim-output" style="margin-top:12px;padding:12px;border-radius:10px;background:#0a0f18;border:1px solid #22304a;color:#9ee7d5;font-size:12px;overflow-x:auto;white-space:pre-wrap;"></pre>
+          </div>
+
+          <div class="card">
+            <h3>C. Class Composition &amp; Service Map</h3>
+            <div id="oop-class-map" class="record-list"></div>
+          </div>
         </div>
       </section>
 
