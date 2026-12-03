@@ -32,6 +32,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 data class VoiceAgentUiState(
     val isListening: Boolean = false,
@@ -115,7 +116,8 @@ class DiaryVoiceService : Service() {
             }
             ACTION_SYNC_NOW -> {
                 serviceScope.launch {
-                    val label = SimpleDateFormat("HH:00", Locale.getDefault()).format(Date())
+                    val ist = TimeZone.getTimeZone("Asia/Kolkata")
+                    val label = SimpleDateFormat("hh:00 a", Locale.getDefault()).apply { timeZone = ist }.format(Date())
                     syncBufferToServer(label)
                 }
                 return START_STICKY
@@ -192,7 +194,8 @@ class DiaryVoiceService : Service() {
 
                 // Auto-send to AI if continuous recording reaches 1 full hour
                 if ((currentMs - hourStartMs) / 1000L >= AUTO_HOUR_SYNC_SEC) {
-                    val hourLabel = SimpleDateFormat("HH:00", Locale.getDefault()).format(Date(hourStartMs))
+                    val sdfHour = SimpleDateFormat("hh:00 a", Locale.getDefault()).apply { timeZone = TimeZone.getTimeZone("Asia/Kolkata") }
+                    val hourLabel = sdfHour.format(Date(hourStartMs))
                     hourStartMs = currentMs
                     if (usingCloudStt) {
                         val finished = stopCurrentMediaRecorder()
@@ -315,7 +318,8 @@ class DiaryVoiceService : Service() {
     private fun appendConvertedText(text: String) {
         val clean = text.trim()
         if (clean.isBlank()) return
-        val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        val sdf = SimpleDateFormat("hh:mm a", Locale.getDefault()).apply { timeZone = TimeZone.getTimeZone("Asia/Kolkata") }
+        val time = sdf.format(Date())
         val updated = (client.localBuffer + "\n[$time] $clean").trim()
         client.localBuffer = updated
         _state.value = _state.value.copy(
@@ -393,7 +397,8 @@ class DiaryVoiceService : Service() {
         if (textToSync.isBlank()) return
 
         _state.value = _state.value.copy(statusText = "Sending to AI for timeline summary...")
-        val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+        val ist = TimeZone.getTimeZone("Asia/Kolkata")
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).apply { timeZone = ist }.format(Date())
 
         runCatching {
             val ingestRes = client.request(

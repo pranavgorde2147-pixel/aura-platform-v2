@@ -579,8 +579,9 @@ fun DiaryCalendarScreen(
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var currentMonth by remember { mutableStateOf(YearMonth.now()) }
-    var selectedDate by remember { mutableStateOf(LocalDate.now()) }
+    val istZone = remember { java.time.ZoneId.of("Asia/Kolkata") }
+    var currentMonth by remember { mutableStateOf(YearMonth.now(istZone)) }
+    var selectedDate by remember { mutableStateOf(LocalDate.now(istZone)) }
     var showEditor by remember { mutableStateOf(false) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var entryHour by remember { mutableStateOf("09:00") }
@@ -604,15 +605,33 @@ fun DiaryCalendarScreen(
         return ""
     }
 
+    fun utcToIstDate(utcStr: String): String {
+        if (utcStr.length < 10) return ""
+        return runCatching {
+            val instant = java.time.Instant.parse(utcStr)
+            instant.atZone(istZone).toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
+        }.getOrElse { utcStr.take(10) }
+    }
+
+    fun utcToIstTimeLabel(utcStr: String): String {
+        if (utcStr.isBlank()) return ""
+        return runCatching {
+            val instant = java.time.Instant.parse(utcStr)
+            instant.atZone(istZone).format(DateTimeFormatter.ofPattern("hh:mm a 'IST'", Locale.getDefault()))
+        }.getOrDefault("")
+    }
+
     val dayRecords = remember(records, selectedStr) {
         records.filter {
-            val d = extractField(it, "record_date").ifBlank { it.get("created_at")?.asString ?: "" }
+            val explicitDate = extractField(it, "record_date")
+            val d = if (explicitDate.isNotBlank()) explicitDate else utcToIstDate(it.get("created_at")?.asString ?: "")
             d.startsWith(selectedStr)
         }
     }
     val datesWithEntries = remember(records) {
         records.mapNotNull {
-            val d = extractField(it, "record_date").ifBlank { it.get("created_at")?.asString ?: "" }
+            val explicitDate = extractField(it, "record_date")
+            val d = if (explicitDate.isNotBlank()) explicitDate else utcToIstDate(it.get("created_at")?.asString ?: "")
             d.take(10).takeIf { s -> s.length == 10 }
         }.toSet()
     }
@@ -695,10 +714,12 @@ fun DiaryCalendarScreen(
                 val id = r.get("id")?.asString ?: ""
                 val title = r.get("title")?.asString ?: "Diary Entry"
                 val content = extractField(r, "content")
+                val istTime = utcToIstTimeLabel(r.get("created_at")?.asString ?: "")
                 Card(colors = CardDefaults.cardColors(containerColor = DiaryColors.Surface), border = BorderStroke(1.dp, DiaryColors.Border), shape = RoundedCornerShape(14.dp)) {
                     Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(title, fontWeight = FontWeight.SemiBold, color = DiaryColors.Text)
+                            if (istTime.isNotBlank()) Text(istTime, color = DiaryColors.Mint, fontSize = 11.sp)
                             if (content.isNotBlank()) Text(content, color = DiaryColors.Muted, fontSize = 13.sp)
                         }
                         IconButton(onClick = {
@@ -914,8 +935,10 @@ fun DiaryVoiceScreen(client: DiaryClient, onRefresh: () -> Unit, onBack: () -> U
                                     statusNote = ""
                                     scope.launch {
                                         runCatching {
-                                            val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
-                                            val hourLabel = java.text.SimpleDateFormat("HH:00", Locale.getDefault()).format(java.util.Date())
+                                            val istZone = java.time.ZoneId.of("Asia/Kolkata")
+                                            val today = LocalDate.now(istZone).format(DateTimeFormatter.ISO_LOCAL_DATE)
+                                            val hourLabel = java.time.ZonedDateTime.now(istZone)
+                                                .format(DateTimeFormatter.ofPattern("hh:00 a", Locale.getDefault()))
                                             val ingestSummary = runCatching {
                                                 val res = client.request("POST", "/api/apps/ingest", mapOf(
                                                     "source_app" to "aura_daily_diary",
