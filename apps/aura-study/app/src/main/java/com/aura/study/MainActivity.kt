@@ -41,7 +41,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -232,6 +235,39 @@ class StudyClient(context: Context) {
     }
 }
 
+fun formatStudyMarkdown(raw: String): AnnotatedString {
+    val normalized = raw
+        .replace(Regex("(?m)^[-*]\\s+"), "• ")
+        .replace(Regex("(?m)^#{1,3}\\s+"), "")
+    return buildAnnotatedString {
+        var i = 0
+        while (i < normalized.length) {
+            if (normalized.startsWith("**", i)) {
+                val end = normalized.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    pushStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Color.White))
+                    append(normalized.substring(i + 2, end))
+                    pop()
+                    i = end + 2
+                    continue
+                }
+            }
+            if (normalized[i] == '`') {
+                val end = normalized.indexOf('`', i + 1)
+                if (end > i + 1) {
+                    pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = StudyColors.Mint, background = StudyColors.SurfaceAlt))
+                    append(normalized.substring(i + 1, end))
+                    pop()
+                    i = end + 1
+                    continue
+                }
+            }
+            append(normalized[i])
+            i++
+        }
+    }
+}
+
 /**
  * Extracts clean readable text locally on the phone so no heavy binary files
  * need to be uploaded to the server, saving server storage and bandwidth.
@@ -413,10 +449,30 @@ fun StudyMainShell(client: StudyClient, onLogout: () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
+        val collected = mutableListOf<JsonObject>()
         runCatching {
             val d = client.request("GET", "/api/apps/aura_study/dashboard")
-            banners = client.parseArray(d, "cross_app_banners")
+            collected.addAll(client.parseArray(d, "cross_app_banners"))
         }
+        // Check IST late-night guard & Daily Diary upcoming exam reminders
+        val istHour = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata")).hour
+        if (istHour >= 23 || istHour < 5) {
+            collected.add(JsonObject().apply {
+                addProperty("message", "Late Night Wellness Guard (IST): It's late—wrap up soon and get rest for better retention.")
+            })
+        }
+        runCatching {
+            val diaryRes = client.request("GET", "/api/apps/records?app_id=aura_diary")
+            client.parseArray(diaryRes, "records").filter { r ->
+                val txt = (r.get("title")?.asString ?: "") + " " + (r.get("content")?.asString ?: "")
+                txt.contains("exam", true) || txt.contains("test", true) || txt.contains("tomorrow", true)
+            }.take(2).forEach { r ->
+                collected.add(JsonObject().apply {
+                    addProperty("message", "From Daily Diary: ${r.get("title")?.asString ?: "Upcoming Exam"}")
+                })
+            }
+        }
+        banners = collected
     }
 
     val activeNb = notebooks.find { it.id == activeId } ?: notebooks.first()
@@ -850,7 +906,7 @@ fun StudyNotebookChatScreen(
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(msg.text, color = StudyColors.Text, fontSize = 15.sp, lineHeight = 22.sp)
+                                Text(formatStudyMarkdown(msg.text), color = StudyColors.Text, fontSize = 15.sp, lineHeight = 22.sp)
                                 Spacer(Modifier.height(6.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     if (msg.meta.isNotBlank()) Text(msg.meta, color = StudyColors.Muted, fontSize = 11.sp)
@@ -860,6 +916,15 @@ fun StudyNotebookChatScreen(
                                         tint = StudyColors.Muted,
                                         modifier = Modifier.size(15.dp).clickable { clipboard.setText(AnnotatedString(msg.text)) }
                                     )
+                                    val lastUserPrompt = notebook.messages.lastOrNull { it.isUser }?.text
+                                    if (!lastUserPrompt.isNullOrBlank() && msg == notebook.messages.lastOrNull() && !sending) {
+                                        Icon(
+                                            Icons.Default.Refresh,
+                                            contentDescription = "Regenerate",
+                                            tint = StudyColors.Muted,
+                                            modifier = Modifier.size(16.dp).clickable { sendGroundedPrompt(lastUserPrompt) }
+                                        )
+                                    }
                                 }
                             }
                         }

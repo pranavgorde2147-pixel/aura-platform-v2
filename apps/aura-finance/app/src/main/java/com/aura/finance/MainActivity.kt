@@ -36,8 +36,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -325,6 +330,39 @@ private fun FinanceDrawerRow(icon: ImageVector, label: String, highlight: Boolea
     }
 }
 
+fun formatFinanceMarkdown(raw: String): AnnotatedString {
+    val normalized = raw
+        .replace(Regex("(?m)^[-*]\\s+"), "• ")
+        .replace(Regex("(?m)^#{1,3}\\s+"), "")
+    return buildAnnotatedString {
+        var i = 0
+        while (i < normalized.length) {
+            if (normalized.startsWith("**", i)) {
+                val end = normalized.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    pushStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Color.White))
+                    append(normalized.substring(i + 2, end))
+                    pop()
+                    i = end + 2
+                    continue
+                }
+            }
+            if (normalized[i] == '`') {
+                val end = normalized.indexOf('`', i + 1)
+                if (end > i + 1) {
+                    pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = FinanceColors.Emerald, background = FinanceColors.SurfaceAlt))
+                    append(normalized.substring(i + 1, end))
+                    pop()
+                    i = end + 1
+                    continue
+                }
+            }
+            append(normalized[i])
+            i++
+        }
+    }
+}
+
 @Composable
 fun FinanceChatScreen(
     client: FinanceClient,
@@ -335,6 +373,7 @@ fun FinanceChatScreen(
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val clipboard = LocalClipboardManager.current
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
 
@@ -415,7 +454,27 @@ fun FinanceChatScreen(
                                 Icon(Icons.Default.AccountBalanceWallet, null, tint = Color.White, modifier = Modifier.size(15.dp))
                             }
                             Spacer(Modifier.width(12.dp))
-                            Text(msg.text, color = FinanceColors.Text, fontSize = 15.sp, lineHeight = 22.sp, modifier = Modifier.weight(1f))
+                            Column(Modifier.weight(1f)) {
+                                Text(formatFinanceMarkdown(msg.text), color = FinanceColors.Text, fontSize = 15.sp, lineHeight = 22.sp)
+                                Spacer(Modifier.height(6.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Icon(
+                                        Icons.Default.ContentCopy,
+                                        contentDescription = "Copy",
+                                        tint = FinanceColors.Muted,
+                                        modifier = Modifier.size(15.dp).clickable { clipboard.setText(AnnotatedString(msg.text)) }
+                                    )
+                                    val lastUserPrompt = messages.lastOrNull { it.isUser }?.text
+                                    if (!lastUserPrompt.isNullOrBlank() && msg == messages.lastOrNull() && !sending) {
+                                        Icon(
+                                            Icons.Default.Refresh,
+                                            contentDescription = "Regenerate",
+                                            tint = FinanceColors.Muted,
+                                            modifier = Modifier.size(16.dp).clickable { send(lastUserPrompt) }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
