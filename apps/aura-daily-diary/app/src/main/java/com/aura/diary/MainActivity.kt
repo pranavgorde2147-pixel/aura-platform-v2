@@ -294,7 +294,7 @@ fun DiaryMainShell(client: DiaryClient, onLogout: () -> Unit) {
                         dest = DiaryDest.CALENDAR
                         scope.launch { drawerState.close() }
                     }
-                    DiaryDrawerRow(Icons.Default.GraphicEq, "5-Min Voice Agent") {
+                    DiaryDrawerRow(Icons.Default.GraphicEq, "Voice Diary") {
                         dest = DiaryDest.VOICE
                         scope.launch { drawerState.close() }
                     }
@@ -666,7 +666,7 @@ fun DiaryVoiceScreen(client: DiaryClient, onRefresh: () -> Unit, onBack: () -> U
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val agentState by DiaryVoiceService.state.collectAsState()
-    var manualChunk by remember { mutableStateOf("") }
+    var manualNote by remember { mutableStateOf("") }
     var statusNote by remember { mutableStateOf("") }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -676,12 +676,12 @@ fun DiaryVoiceScreen(client: DiaryClient, onRefresh: () -> Unit, onBack: () -> U
         if (micGranted) {
             DiaryVoiceService.start(context)
         } else {
-            statusNote = "Microphone permission is required for 24/7 listening."
+            statusNote = "Microphone permission is required for voice recording."
         }
     }
 
-    LaunchedEffect(agentState.lastStatus) {
-        if (agentState.lastStatus.contains("stored in timeline")) {
+    LaunchedEffect(agentState.statusText) {
+        if (agentState.statusText.contains("timeline!")) {
             onRefresh()
         }
     }
@@ -701,13 +701,13 @@ fun DiaryVoiceScreen(client: DiaryClient, onRefresh: () -> Unit, onBack: () -> U
         }
     }
 
-    val bufferText = agentState.currentBufferText.ifBlank { client.localBuffer }
+    val bufferText = agentState.bufferText.ifBlank { client.localBuffer }
 
     Scaffold(
         containerColor = DiaryColors.Bg,
         topBar = {
             TopAppBar(
-                title = { Text("24/7 Continuous Voice Agent", fontWeight = FontWeight.SemiBold, fontSize = 18.sp) },
+                title = { Text("Voice Diary", fontWeight = FontWeight.SemiBold, fontSize = 18.sp) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = DiaryColors.Sidebar)
             )
@@ -720,73 +720,59 @@ fun DiaryVoiceScreen(client: DiaryClient, onRefresh: () -> Unit, onBack: () -> U
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = DiaryColors.Surface),
-                    border = BorderStroke(1.dp, if (agentState.isRunning) DiaryColors.Mint else DiaryColors.Border),
+                    border = BorderStroke(1.dp, if (agentState.isListening) DiaryColors.Mint else DiaryColors.Border),
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                if (agentState.isRunning) "LIVE • Chunk #${agentState.chunkIndex}" else "AGENT STOPPED",
-                                color = if (agentState.isRunning) DiaryColors.Mint else DiaryColors.Muted,
+                                if (agentState.isListening) "RECORDING" else "READY",
+                                color = if (agentState.isListening) DiaryColors.Mint else DiaryColors.Muted,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp
                             )
-                            Text(
-                                "${agentState.chunksConverted} converted • ${agentState.audioFilesDeleted} deleted",
-                                color = DiaryColors.Muted,
-                                fontSize = 11.sp
-                            )
+                            if (agentState.isListening) {
+                                Text(
+                                    String.format("%02d:%02d", agentState.elapsedSec / 60, agentState.elapsedSec % 60),
+                                    color = DiaryColors.Text,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                            }
                         }
-                        Text(agentState.lastStatus, color = DiaryColors.Text, fontSize = 13.sp)
+
+                        Text(agentState.statusText, color = DiaryColors.Text, fontSize = 13.sp)
                         if (statusNote.isNotBlank()) Text(statusNote, color = DiaryColors.Coral, fontSize = 12.sp)
 
-                        // Live Mic Level
                         LinearProgressIndicator(
-                            progress = { agentState.activeAudioLevel },
+                            progress = { agentState.rmsLevel },
                             modifier = Modifier.fillMaxWidth().height(6.dp),
                             color = DiaryColors.Mint,
                             trackColor = DiaryColors.SurfaceAlt
                         )
 
-                        // 5-Min Chunk Progress & 1-Hour Sync Progress
-                        val chunkProg = (agentState.chunkElapsedSec.toFloat() / agentState.chunkTargetSec).coerceIn(0f, 1f)
-                        val hourProg = (agentState.hourElapsedSec.toFloat() / agentState.hourTargetSec).coerceIn(0f, 1f)
-                        Text(
-                            "5-Min Chunk: ${String.format("%02d:%02d", agentState.chunkElapsedSec / 60, agentState.chunkElapsedSec % 60)} / 05:00",
-                            color = DiaryColors.Muted,
-                            fontSize = 12.sp
-                        )
-                        LinearProgressIndicator(progress = { chunkProg }, modifier = Modifier.fillMaxWidth().height(4.dp), color = DiaryColors.Emerald, trackColor = DiaryColors.SurfaceAlt)
+                        if (agentState.livePartialText.isNotBlank()) {
+                            Text(
+                                "\"${agentState.livePartialText}\"",
+                                color = DiaryColors.Mint,
+                                fontSize = 13.sp
+                            )
+                        }
 
-                        Text(
-                            "1-Hour Timeline Sync: ${String.format("%02d:%02d", agentState.hourElapsedSec / 60, agentState.hourElapsedSec % 60)} / 60:00",
-                            color = DiaryColors.Muted,
-                            fontSize = 12.sp
-                        )
-                        LinearProgressIndicator(progress = { hourProg }, modifier = Modifier.fillMaxWidth().height(4.dp), color = DiaryColors.Amber, trackColor = DiaryColors.SurfaceAlt)
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(
-                                onClick = {
-                                    if (agentState.isRunning) DiaryVoiceService.stop(context)
-                                    else startWithPermissions()
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (agentState.isRunning) DiaryColors.Coral else Color.White,
-                                    contentColor = if (agentState.isRunning) Color.White else Color.Black
-                                ),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(if (agentState.isRunning) Icons.Default.Stop else Icons.Default.Mic, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (agentState.isRunning) "Stop" else "Start 24/7")
-                            }
-                            if (agentState.isRunning) {
-                                OutlinedButton(
-                                    onClick = { DiaryVoiceService.rotateNow(context) },
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Rotate Chunk") }
-                            }
+                        Button(
+                            onClick = {
+                                if (agentState.isListening) DiaryVoiceService.stop(context)
+                                else startWithPermissions()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (agentState.isListening) DiaryColors.Coral else Color.White,
+                                contentColor = if (agentState.isListening) Color.White else Color.Black
+                            ),
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) {
+                            Icon(if (agentState.isListening) Icons.Default.Stop else Icons.Default.Mic, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (agentState.isListening) "Stop Recording" else "Start Recording", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -799,41 +785,50 @@ fun DiaryVoiceScreen(client: DiaryClient, onRefresh: () -> Unit, onBack: () -> U
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Current Hour Text Buffer", color = DiaryColors.Text, fontWeight = FontWeight.Bold)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Converted Text (Saved up to 1 Hour)", color = DiaryColors.Text, fontWeight = FontWeight.Bold)
+                            if (bufferText.isNotBlank()) {
+                                TextButton(onClick = {
+                                    client.localBuffer = ""
+                                    DiaryVoiceService.clearBuffer(context)
+                                }) {
+                                    Text("Clear", color = DiaryColors.Coral, fontSize = 12.sp)
+                                }
+                            }
+                        }
                         Text(
-                            bufferText.ifBlank { "No text buffered yet. Chunks auto-convert every 5 minutes and delete audio immediately." },
-                            color = DiaryColors.Muted,
-                            fontSize = 12.sp
+                            bufferText.ifBlank { "Spoken words appear here automatically. Long sessions auto-process in the background and auto-send after 1 hour." },
+                            color = if (bufferText.isBlank()) DiaryColors.Muted else DiaryColors.Text,
+                            fontSize = 13.sp
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Button(
-                                onClick = {
-                                    if (agentState.isRunning) {
-                                        DiaryVoiceService.syncHourNow(context)
-                                    } else {
-                                        scope.launch {
-                                            runCatching {
-                                                val res = client.request("POST", "/api/apps/ingest", mapOf("text" to bufferText))
-                                                val summary = res.get("summary")?.asString ?: res.get("reply")?.asString ?: bufferText.take(400)
-                                                val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
-                                                client.request("POST", "/api/apps/records", mapOf(
-                                                    "record_type" to "diary_hour",
-                                                    "record_date" to today,
-                                                    "title" to "Hour Timeline Summary",
-                                                    "content" to summary
-                                                ))
-                                                client.localBuffer = ""
-                                                statusNote = ""
-                                                onRefresh()
-                                            }.onFailure { statusNote = it.message ?: "Sync failed" }
-                                        }
+                        Button(
+                            onClick = {
+                                if (agentState.isListening) {
+                                    DiaryVoiceService.syncNow(context)
+                                } else {
+                                    scope.launch {
+                                        runCatching {
+                                            val res = client.request("POST", "/api/apps/ingest", mapOf("text" to bufferText))
+                                            val summary = res.get("summary")?.asString ?: res.get("reply")?.asString ?: bufferText.take(400)
+                                            val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+                                            client.request("POST", "/api/apps/records", mapOf(
+                                                "record_type" to "diary_hour",
+                                                "record_date" to today,
+                                                "title" to "Voice Diary Summary",
+                                                "content" to summary
+                                            ))
+                                            client.localBuffer = ""
+                                            DiaryVoiceService.clearBuffer(context)
+                                            statusNote = ""
+                                            onRefresh()
+                                        }.onFailure { statusNote = it.message ?: "Sync failed" }
                                     }
-                                },
-                                enabled = bufferText.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = DiaryColors.Emerald),
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("Summarize & Store Hour Timeline Now") }
-                        }
+                                }
+                            },
+                            enabled = bufferText.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = DiaryColors.Emerald),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Send to AI & Save Summary") }
                     }
                 }
             }
@@ -845,16 +840,16 @@ fun DiaryVoiceScreen(client: DiaryClient, onRefresh: () -> Unit, onBack: () -> U
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Quick Manual Note", color = DiaryColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        OutlinedTextField(value = manualChunk, onValueChange = { manualChunk = it }, label = { Text("Add note to current hour buffer") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                        Text("Add Text Note", color = DiaryColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        OutlinedTextField(value = manualNote, onValueChange = { manualNote = it }, label = { Text("Write a note...") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                         OutlinedButton(
                             onClick = {
-                                client.localBuffer = (client.localBuffer + "\n[Manual] " + manualChunk.trim()).trim()
-                                manualChunk = ""
+                                client.localBuffer = (client.localBuffer + "\n[Note] " + manualNote.trim()).trim()
+                                manualNote = ""
                             },
-                            enabled = manualChunk.isNotBlank(),
+                            enabled = manualNote.isNotBlank(),
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("Append to Hour Buffer") }
+                        ) { Text("Save to Converted Text") }
                     }
                 }
             }

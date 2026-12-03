@@ -1,6 +1,5 @@
 package com.aura.diary
 
-import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,18 +7,15 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
-import android.os.ParcelFileDescriptor
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,28 +27,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 data class VoiceAgentUiState(
-    val isRunning: Boolean = false,
-    val chunkIndex: Int = 0,
-    val chunkElapsedSec: Int = 0,
-    val chunkTargetSec: Int = 300,
-    val hourElapsedSec: Int = 0,
-    val hourTargetSec: Int = 3600,
-    val chunksConverted: Int = 0,
-    val audioFilesDeleted: Int = 0,
-    val currentBufferText: String = "",
-    val lastStatus: String = "Idle • Tap Start to begin 5-min continuous listening",
-    val activeAudioLevel: Float = 0f
+    val isListening: Boolean = false,
+    val elapsedSec: Int = 0,
+    val livePartialText: String = "",
+    val bufferText: String = "",
+    val statusText: String = "Tap Start to record your voice into text",
+    val rmsLevel: Float = 0f
 )
 
 class DiaryVoiceService : Service() {
@@ -60,14 +45,13 @@ class DiaryVoiceService : Service() {
     companion object {
         const val ACTION_START = "com.aura.diary.ACTION_START"
         const val ACTION_STOP = "com.aura.diary.ACTION_STOP"
-        const val ACTION_ROTATE_NOW = "com.aura.diary.ACTION_ROTATE_NOW"
-        const val ACTION_SYNC_HOUR_NOW = "com.aura.diary.ACTION_SYNC_HOUR_NOW"
+        const val ACTION_SYNC_NOW = "com.aura.diary.ACTION_SYNC_NOW"
+        const val ACTION_CLEAR_BUFFER = "com.aura.diary.ACTION_CLEAR_BUFFER"
 
         private const val CHANNEL_ID = "aura_diary_voice_channel"
         private const val NOTIF_ID = 4102
-        private const val SAMPLE_RATE = 16000
-        private const val CHUNK_SECONDS = 300 // 5 minutes
-        private const val HOUR_SECONDS = 3600 // 1 hour
+        private const val SEGMENT_LIMIT_SEC = 300 // 5 minutes background rotation
+        private const val AUTO_HOUR_SYNC_SEC = 3600 // 1 hour auto-send
 
         private val _state = MutableStateFlow(VoiceAgentUiState())
         val state: StateFlow<VoiceAgentUiState> = _state.asStateFlow()
@@ -82,36 +66,35 @@ class DiaryVoiceService : Service() {
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, DiaryVoiceService::class.java).apply { action = ACTION_STOP }
-            context.startService(intent)
+            context.startService(Intent(context, DiaryVoiceService::class.java).apply { action = ACTION_STOP })
         }
 
-        fun rotateNow(context: Context) {
-            val intent = Intent(context, DiaryVoiceService::class.java).apply { action = ACTION_ROTATE_NOW }
-            context.startService(intent)
+        fun syncNow(context: Context) {
+            context.startService(Intent(context, DiaryVoiceService::class.java).apply { action = ACTION_SYNC_NOW })
         }
 
-        fun syncHourNow(context: Context) {
-            val intent = Intent(context, DiaryVoiceService::class.java).apply { action = ACTION_SYNC_HOUR_NOW }
-            context.startService(intent)
+        fun clearBuffer(context: Context) {
+            context.startService(Intent(context, DiaryVoiceService::class.java).apply { action = ACTION_CLEAR_BUFFER })
         }
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var client: DiaryClient
-    private var loopJob: Job? = null
+    private var recognizer: SpeechRecognizer? = null
+    private var timerJob: Job? = null
+    private var sessionStartMs = 0L
+    private var segmentStartMs = 0L
+    private var hourStartMs = 0L
 
     @Volatile
-    private var rotateRequested = false
-
-    @Volatile
-    private var syncHourRequested = false
+    private var keepListening = false
 
     override fun onCreate() {
         super.onCreate()
         client = DiaryClient(applicationContext)
         createNotificationChannel()
-        _state.value = _state.value.copy(currentBufferText = client.localBuffer)
+        _state.value = _state.value.copy(bufferText = client.localBuffer)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -119,292 +102,192 @@ class DiaryVoiceService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopAgent()
+                stopListening()
                 return START_NOT_STICKY
             }
-            ACTION_ROTATE_NOW -> {
-                rotateRequested = true
+            ACTION_SYNC_NOW -> {
+                serviceScope.launch {
+                    val label = SimpleDateFormat("HH:00", Locale.getDefault()).format(Date())
+                    syncBufferToServer(label)
+                }
                 return START_STICKY
             }
-            ACTION_SYNC_HOUR_NOW -> {
-                syncHourRequested = true
+            ACTION_CLEAR_BUFFER -> {
+                client.localBuffer = ""
+                _state.value = _state.value.copy(bufferText = "", livePartialText = "", statusText = "Buffer cleared")
                 return START_STICKY
             }
             else -> {
-                startForeground(NOTIF_ID, buildNotification("Listening • 5-min continuous mode"))
-                if (loopJob == null || loopJob?.isActive != true) {
-                    startContinuousLoop()
+                startForeground(NOTIF_ID, buildNotification("Listening in background..."))
+                if (!keepListening) {
+                    beginListening()
                 }
             }
         }
         return START_STICKY
     }
 
-    private fun stopAgent() {
-        loopJob?.cancel()
-        loopJob = null
+    private fun beginListening() {
+        keepListening = true
+        val now = System.currentTimeMillis()
+        sessionStartMs = now
+        segmentStartMs = now
+        hourStartMs = now
+
         _state.value = _state.value.copy(
-            isRunning = false,
-            activeAudioLevel = 0f,
-            lastStatus = "Stopped by user"
+            isListening = true,
+            elapsedSec = 0,
+            livePartialText = "",
+            bufferText = client.localBuffer,
+            statusText = "Listening... speak naturally"
+        )
+
+        mainHandler.post { startRecognizerSession() }
+
+        timerJob?.cancel()
+        timerJob = serviceScope.launch {
+            while (isActive && keepListening) {
+                delay(1000L)
+                val currentMs = System.currentTimeMillis()
+                val elapsed = ((currentMs - sessionStartMs) / 1000L).toInt()
+                _state.value = _state.value.copy(elapsedSec = elapsed)
+
+                // Background 5-minute segment rotation if recording exceeds 5 minutes
+                if ((currentMs - segmentStartMs) / 1000L >= SEGMENT_LIMIT_SEC) {
+                    segmentStartMs = currentMs
+                    flushPartialIfAny()
+                    mainHandler.post { restartRecognizerSession() }
+                }
+
+                // Auto-send to AI if continuous recording reaches 1 full hour
+                if ((currentMs - hourStartMs) / 1000L >= AUTO_HOUR_SYNC_SEC) {
+                    val hourLabel = SimpleDateFormat("HH:00", Locale.getDefault()).format(Date(hourStartMs))
+                    hourStartMs = currentMs
+                    flushPartialIfAny()
+                    syncBufferToServer(hourLabel)
+                }
+            }
+        }
+    }
+
+    private fun stopListening() {
+        keepListening = false
+        timerJob?.cancel()
+        timerJob = null
+        flushPartialIfAny()
+        mainHandler.post {
+            runCatching {
+                recognizer?.stopListening()
+                recognizer?.destroy()
+            }
+            recognizer = null
+        }
+        _state.value = _state.value.copy(
+            isListening = false,
+            rmsLevel = 0f,
+            livePartialText = "",
+            statusText = "Stopped • Text saved below"
         )
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
-    @SuppressLint("MissingPermission")
-    private fun startContinuousLoop() {
-        val chunkDir = File(filesDir, "diary_audio_chunks").apply { mkdirs() }
-        // Clean up any orphaned files from a prior crash
-        chunkDir.listFiles()?.forEach { it.delete() }
+    private fun flushPartialIfAny() {
+        val partial = _state.value.livePartialText.trim()
+        if (partial.isNotBlank()) {
+            appendConvertedText(partial)
+            _state.value = _state.value.copy(livePartialText = "")
+        }
+    }
 
+    private fun appendConvertedText(text: String) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        val updated = (client.localBuffer + "\n[$time] $clean").trim()
+        client.localBuffer = updated
         _state.value = _state.value.copy(
-            isRunning = true,
-            lastStatus = "Listening continuously (5-min chunks)"
+            bufferText = updated,
+            livePartialText = "",
+            statusText = "Converted & saved to text"
         )
-
-        loopJob = serviceScope.launch {
-            var chunkCounter = _state.value.chunkIndex
-            var hourStartMs = System.currentTimeMillis()
-
-            while (isActive) {
-                chunkCounter += 1
-                val chunkStartMs = System.currentTimeMillis()
-                val chunkFile = File(chunkDir, "chunk_${chunkStartMs}.wav")
-
-                _state.value = _state.value.copy(
-                    chunkIndex = chunkCounter,
-                    chunkElapsedSec = 0,
-                    lastStatus = "Recording chunk #$chunkCounter (saved locally on phone)"
-                )
-
-                val minBuf = AudioRecord.getMinBufferSize(
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT
-                ).coerceAtLeast(4096)
-
-                val recorder = runCatching {
-                    AudioRecord(
-                        MediaRecorder.AudioSource.MIC,
-                        SAMPLE_RATE,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        minBuf * 2
-                    )
-                }.getOrNull()
-
-                if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
-                    _state.value = _state.value.copy(
-                        lastStatus = "Microphone unavailable or permission missing"
-                    )
-                    delay(3000)
-                    continue
-                }
-
-                var totalAudioBytes = 0L
-                var speechFrames = 0
-                var totalFrames = 0
-
-                FileOutputStream(chunkFile).use { fos ->
-                    // Reserve 44-byte WAV header
-                    fos.write(ByteArray(44))
-                    val buffer = ByteArray(minBuf)
-                    recorder.startRecording()
-
-                    while (isActive) {
-                        val read = recorder.read(buffer, 0, buffer.size)
-                        if (read > 0) {
-                            fos.write(buffer, 0, read)
-                            totalAudioBytes += read
-                            totalFrames += 1
-                            val rms = computeRms(buffer, read)
-                            if (rms > 350f) speechFrames += 1
-                            val normalized = (rms / 4000f).coerceIn(0f, 1f)
-                            val chunkElapsed = ((System.currentTimeMillis() - chunkStartMs) / 1000L).toInt()
-                            val hourElapsed = ((System.currentTimeMillis() - hourStartMs) / 1000L).toInt()
-
-                            _state.value = _state.value.copy(
-                                chunkElapsedSec = chunkElapsed,
-                                hourElapsedSec = hourElapsed,
-                                activeAudioLevel = normalized
-                            )
-
-                            if (chunkElapsed % 5 == 0) {
-                                updateNotification("Chunk #$chunkCounter • ${formatSec(chunkElapsed)}/05:00 • Hour ${formatSec(hourElapsed)}/60:00")
-                            }
-                        }
-
-                        val elapsedSec = ((System.currentTimeMillis() - chunkStartMs) / 1000L).toInt()
-                        if (elapsedSec >= CHUNK_SECONDS || rotateRequested) {
-                            rotateRequested = false
-                            break
-                        }
-
-                        val hourElapsedSec = ((System.currentTimeMillis() - hourStartMs) / 1000L).toInt()
-                        if (hourElapsedSec >= HOUR_SECONDS || syncHourRequested) {
-                            // Rotate current chunk first so it's included in the hour summary
-                            break
-                        }
-                    }
-
-                    runCatching {
-                        recorder.stop()
-                        recorder.release()
-                    }
-                }
-
-                // Finalize WAV header on mobile storage
-                writeWavHeader(chunkFile, totalAudioBytes, SAMPLE_RATE, 1, 16)
-
-                // Immediately launch background conversion + auto-delete so the NEXT recording starts without delay!
-                val finishedFile = chunkFile
-                val startTimeLabel = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(chunkStartMs))
-                val endTimeLabel = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-                val durationSec = ((System.currentTimeMillis() - chunkStartMs) / 1000L).toInt().coerceAtLeast(1)
-                val speechRatio = if (totalFrames > 0) (speechFrames * 100) / totalFrames else 0
-
-                serviceScope.launch {
-                    processChunkAndDelete(
-                        file = finishedFile,
-                        startLabel = startTimeLabel,
-                        endLabel = endTimeLabel,
-                        durationSec = durationSec,
-                        speechRatio = speechRatio
-                    )
-                }
-
-                // Check if 1 hour has passed (or user requested immediate hour sync)
-                val hourElapsedNow = ((System.currentTimeMillis() - hourStartMs) / 1000L).toInt()
-                if (hourElapsedNow >= HOUR_SECONDS || syncHourRequested) {
-                    syncHourRequested = false
-                    // Give the just-finished chunk a moment to finish converting to text
-                    delay(1500)
-                    val hourLabel = SimpleDateFormat("HH:00", Locale.getDefault()).format(Date(hourStartMs))
-                    hourStartMs = System.currentTimeMillis()
-                    syncHourToServer(hourLabel)
-                }
-            }
-        }
     }
 
-    private suspend fun processChunkAndDelete(
-        file: File,
-        startLabel: String,
-        endLabel: String,
-        durationSec: Int,
-        speechRatio: Int
-    ) {
-        try {
+    private fun startRecognizerSession() {
+        if (!keepListening) return
+        runCatching { recognizer?.destroy() }
+
+        if (!SpeechRecognizer.isRecognitionAvailable(applicationContext)) {
             _state.value = _state.value.copy(
-                lastStatus = "Converting $startLabel–$endLabel audio to text on phone..."
+                statusText = "Speech recognition service unavailable on this device"
             )
-            val recognizedText = transcribeWavOnPhone(file)
-            val line = if (!recognizedText.isNullOrBlank()) {
-                "[$startLabel–$endLabel] $recognizedText"
-            } else {
-                "[$startLabel–$endLabel] (${durationSec}s audio • ${speechRatio}% voice activity detected)"
-            }
-
-            val updatedBuffer = (client.localBuffer + "\n" + line).trim()
-            client.localBuffer = updatedBuffer
-
-            _state.value = _state.value.copy(
-                chunksConverted = _state.value.chunksConverted + 1,
-                currentBufferText = updatedBuffer,
-                lastStatus = "Converted $startLabel–$endLabel to text; deleting audio..."
-            )
-        } finally {
-            // Always auto-delete the audio file once processed so phone storage stays clean
-            if (file.exists() && file.delete()) {
-                _state.value = _state.value.copy(
-                    audioFilesDeleted = _state.value.audioFilesDeleted + 1,
-                    lastStatus = "Audio deleted after conversion • Listening next 5-min chunk"
-                )
-            }
+            return
         }
-    }
 
-    private suspend fun transcribeWavOnPhone(wavFile: File): String? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        if (!wavFile.exists() || wavFile.length() <= 44) return null
+        val sr = SpeechRecognizer.createSpeechRecognizer(applicationContext)
+        recognizer = sr
 
-        return withTimeoutOrNull(25_000L) {
-            val resultDeferred = CompletableDeferred<String?>()
-            var pipeRead: ParcelFileDescriptor? = null
-            var pipeWrite: ParcelFileDescriptor? = null
+        sr.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                _state.value = _state.value.copy(statusText = "Listening... speak naturally")
+            }
 
-            withContext(Dispatchers.Main) {
-                runCatching {
-                    val pipe = ParcelFileDescriptor.createPipe()
-                    pipeRead = pipe[0]
-                    pipeWrite = pipe[1]
+            override fun onBeginningOfSpeech() {}
 
-                    val recognizer = if (SpeechRecognizer.isOnDeviceRecognitionAvailable(applicationContext)) {
-                        SpeechRecognizer.createOnDeviceSpeechRecognizer(applicationContext)
-                    } else {
-                        SpeechRecognizer.createSpeechRecognizer(applicationContext)
-                    }
+            override fun onRmsChanged(rmsdB: Float) {
+                val norm = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                _state.value = _state.value.copy(rmsLevel = norm)
+            }
 
-                    recognizer.setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) {}
-                        override fun onBeginningOfSpeech() {}
-                        override fun onRmsChanged(rmsdB: Float) {}
-                        override fun onBufferReceived(buffer: ByteArray?) {}
-                        override fun onEndOfSpeech() {}
-                        override fun onError(error: Int) {
-                            runCatching { recognizer.destroy() }
-                            if (!resultDeferred.isCompleted) resultDeferred.complete(null)
-                        }
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
 
-                        override fun onResults(results: Bundle?) {
-                            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                            runCatching { recognizer.destroy() }
-                            if (!resultDeferred.isCompleted) resultDeferred.complete(text)
-                        }
+            override fun onError(error: Int) {
+                if (!keepListening) return
+                flushPartialIfAny()
+                // Silently restart recognizer for continuous background listening
+                mainHandler.postDelayed({ restartRecognizerSession() }, 350L)
+            }
 
-                        override fun onPartialResults(partialResults: Bundle?) {}
-                        override fun onEvent(eventType: Int, params: Bundle?) {}
-                    })
-
-                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipeRead)
-                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
-                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, SAMPLE_RATE)
-                    }
-
-                    // Stream PCM bytes (skipping 44-byte WAV header) into the pipe
-                    serviceScope.launch {
-                        runCatching {
-                            ParcelFileDescriptor.AutoCloseOutputStream(pipeWrite).use { out ->
-                                FileInputStream(wavFile).use { input ->
-                                    input.skip(44)
-                                    input.copyTo(out)
-                                }
-                            }
-                        }
-                    }
-
-                    recognizer.startListening(intent)
-                }.onFailure {
-                    if (!resultDeferred.isCompleted) resultDeferred.complete(null)
+            override fun onResults(results: Bundle?) {
+                val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (!best.isNullOrBlank()) {
+                    appendConvertedText(best)
+                }
+                if (keepListening) {
+                    mainHandler.postDelayed({ restartRecognizerSession() }, 150L)
                 }
             }
 
-            val text = resultDeferred.await()
-            runCatching { pipeRead?.close() }
-            text
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (!partial.isNullOrBlank()) {
+                    _state.value = _state.value.copy(livePartialText = partial)
+                }
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
+        sr.startListening(intent)
     }
 
-    private suspend fun syncHourToServer(hourLabel: String) {
+    private fun restartRecognizerSession() {
+        if (!keepListening) return
+        startRecognizerSession()
+    }
+
+    private suspend fun syncBufferToServer(hourLabel: String) {
         val textToSync = client.localBuffer.trim()
         if (textToSync.isBlank()) return
 
-        _state.value = _state.value.copy(lastStatus = "1 hour passed • Summarizing & storing hour timeline...")
+        _state.value = _state.value.copy(statusText = "Sending to AI for timeline summary...")
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
 
         runCatching {
@@ -420,7 +303,7 @@ class DiaryVoiceService : Service() {
             )
             val summary = ingestRes.get("summary")?.asString
                 ?: ingestRes.get("reply")?.asString
-                ?: textToSync.take(400)
+                ?: textToSync.take(500)
 
             client.request(
                 "POST",
@@ -428,102 +311,43 @@ class DiaryVoiceService : Service() {
                 mapOf(
                     "record_type" to "diary_hour",
                     "record_date" to today,
-                    "title" to "$hourLabel • Hour Timeline Summary",
+                    "title" to "$hourLabel • Hour Summary",
                     "content" to summary
                 )
             )
 
             client.localBuffer = ""
             _state.value = _state.value.copy(
-                hourElapsedSec = 0,
-                currentBufferText = "",
-                lastStatus = "Hour $hourLabel summarized & stored in timeline!"
+                bufferText = "",
+                statusText = "Saved $hourLabel summary to timeline!"
             )
         }.onFailure { err ->
             _state.value = _state.value.copy(
-                hourElapsedSec = 0,
-                lastStatus = "Hour sync queued offline (${err.message ?: "network error"})"
+                statusText = "Sync failed: ${err.message ?: "Network error"}"
             )
         }
     }
-
-    private fun computeRms(buffer: ByteArray, length: Int): Float {
-        var sum = 0.0
-        var i = 0
-        while (i + 1 < length) {
-            val sample = ((buffer[i + 1].toInt() shl 8) or (buffer[i].toInt() and 0xFF)).toShort().toDouble()
-            sum += sample * sample
-            i += 2
-        }
-        val count = (length / 2).coerceAtLeast(1)
-        return kotlin.math.sqrt(sum / count).toFloat()
-    }
-
-    private fun writeWavHeader(file: File, totalAudioLen: Long, sampleRate: Int, channels: Int, bitsPerSample: Int) {
-        val totalDataLen = totalAudioLen + 36
-        val byteRate = sampleRate * channels * bitsPerSample / 8L
-        val header = ByteArray(44)
-        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte(); header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
-        header[4] = (totalDataLen and 0xff).toByte()
-        header[5] = ((totalDataLen shr 8) and 0xff).toByte()
-        header[6] = ((totalDataLen shr 16) and 0xff).toByte()
-        header[7] = ((totalDataLen shr 24) and 0xff).toByte()
-        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte(); header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
-        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte(); header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
-        header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0
-        header[20] = 1; header[21] = 0
-        header[22] = channels.toByte(); header[23] = 0
-        header[24] = (sampleRate and 0xff).toByte()
-        header[25] = ((sampleRate shr 8) and 0xff).toByte()
-        header[26] = ((sampleRate shr 16) and 0xff).toByte()
-        header[27] = ((sampleRate shr 24) and 0xff).toByte()
-        header[28] = (byteRate and 0xff).toByte()
-        header[29] = ((byteRate shr 8) and 0xff).toByte()
-        header[30] = ((byteRate shr 16) and 0xff).toByte()
-        header[31] = ((byteRate shr 24) and 0xff).toByte()
-        header[32] = (channels * bitsPerSample / 8).toByte(); header[33] = 0
-        header[34] = bitsPerSample.toByte(); header[35] = 0
-        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte(); header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
-        header[40] = (totalAudioLen and 0xff).toByte()
-        header[41] = ((totalAudioLen shr 8) and 0xff).toByte()
-        header[42] = ((totalAudioLen shr 16) and 0xff).toByte()
-        header[43] = ((totalAudioLen shr 24) and 0xff).toByte()
-
-        RandomAccessFile(file, "rw").use { raf ->
-            raf.seek(0)
-            raf.write(header)
-        }
-    }
-
-    private fun formatSec(sec: Int): String = String.format("%02d:%02d", sec / 60, sec % 60)
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "AURA Daily Diary Voice Agent",
+                "AURA Daily Diary Voice",
                 NotificationManager.IMPORTANCE_LOW
             )
-            val mgr = getSystemService(NotificationManager::class.java)
-            mgr.createNotificationChannel(channel)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
 
     private fun buildNotification(content: String): Notification {
         val openIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
         val stopIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, DiaryVoiceService::class.java).apply { action = ACTION_STOP },
-            PendingIntent.FLAG_IMMUTABLE
+            this, 1, Intent(this, DiaryVoiceService::class.java).apply { action = ACTION_STOP }, PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("AURA Daily Diary • 24/7 Listening")
+            .setContentTitle("AURA Daily Diary")
             .setContentText(content)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openIntent)
@@ -532,13 +356,10 @@ class DiaryVoiceService : Service() {
             .build()
     }
 
-    private fun updateNotification(content: String) {
-        val mgr = getSystemService(NotificationManager::class.java)
-        mgr.notify(NOTIF_ID, buildNotification(content))
-    }
-
     override fun onDestroy() {
-        loopJob?.cancel()
+        keepListening = false
+        timerJob?.cancel()
+        mainHandler.post { runCatching { recognizer?.destroy() } }
         serviceScope.cancel()
         super.onDestroy()
     }
