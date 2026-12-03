@@ -853,7 +853,11 @@ void Server1App::setup_routes() {
     }
     body["provider_config"] = prov_cfg;
     auto s2 = HttpClient::post_json(
-        cfg_.server2_url + "/internal/ai/chat", body, internal_headers(*ctx, "ai_runtime"), 60000);
+        cfg_.server2_url + "/internal/ai/chat", body, internal_headers(*ctx, "ai_runtime"), 120000);
+    if (!s2.error_message.empty() || s2.status_code == 502 || s2.status_code == 503) {
+      s2 = HttpClient::post_json(
+          cfg_.server2_url + "/internal/ai/chat", body, internal_headers(*ctx, "ai_runtime"), 120000);
+    }
     send_upstream(res, s2);
   });
 
@@ -979,7 +983,11 @@ void Server1App::setup_routes() {
     if (q.ok && !q.rows.empty()) prov_cfg = q.rows[0];
     body["provider_config"] = prov_cfg;
     auto s2 = HttpClient::post_json(
-        cfg_.server2_url + "/internal/ai/plan-schedule", body, internal_headers(*ctx, "aura_planner"), 60000);
+        cfg_.server2_url + "/internal/ai/plan-schedule", body, internal_headers(*ctx, "aura_planner"), 120000);
+    if (!s2.error_message.empty() || s2.status_code == 502 || s2.status_code == 503) {
+      s2 = HttpClient::post_json(
+          cfg_.server2_url + "/internal/ai/plan-schedule", body, internal_headers(*ctx, "aura_planner"), 120000);
+    }
     send_upstream(res, s2);
   });
 
@@ -1013,7 +1021,11 @@ void Server1App::setup_routes() {
         {event_id, ctx->user_id, ctx->brain_id, source_app, body.dump(), Logger::current_iso_timestamp()});
 
     auto s2 = HttpClient::post_json(
-        cfg_.server2_url + "/internal/ai/ingest", body, internal_headers(*ctx, source_app), 60000);
+        cfg_.server2_url + "/internal/ai/ingest", body, internal_headers(*ctx, source_app), 120000);
+    if (!s2.error_message.empty() || s2.status_code == 502 || s2.status_code == 503) {
+      s2 = HttpClient::post_json(
+          cfg_.server2_url + "/internal/ai/ingest", body, internal_headers(*ctx, source_app), 120000);
+    }
     send_upstream(res, s2);
   });
 

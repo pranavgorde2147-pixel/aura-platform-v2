@@ -17,9 +17,9 @@ class AuraApiClient(context: Context) {
     private val prefs = context.getSharedPreferences("aura_core_prefs", Context.MODE_PRIVATE)
     private val gson = Gson()
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(45, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
     var baseUrl: String
@@ -59,17 +59,30 @@ class AuraApiClient(context: Context) {
                 else -> reqBuilder.get()
             }
 
-            client.newCall(reqBuilder.build()).execute().use { resp ->
-                val raw = resp.body?.string() ?: "{}"
-                val parsed = runCatching { gson.fromJson(raw, JsonObject::class.java) }.getOrNull()
-                    ?: JsonObject()
-                if (!resp.isSuccessful || parsed.get("ok")?.asBoolean != true) {
-                    val msg = parsed.getAsJsonObject("error")?.get("message")?.asString
-                        ?: "HTTP ${resp.code}"
-                    throw IllegalStateException(msg)
+            var lastErr: Exception? = null
+            for (attempt in 0..1) {
+                try {
+                    client.newCall(reqBuilder.build()).execute().use { resp ->
+                        if ((resp.code == 502 || resp.code == 503 || resp.code == 504) && attempt == 0) {
+                            kotlinx.coroutines.delay(1500)
+                            return@use
+                        }
+                        val raw = resp.body?.string() ?: "{}"
+                        val parsed = runCatching { gson.fromJson(raw, JsonObject::class.java) }.getOrNull()
+                            ?: JsonObject()
+                        if (!resp.isSuccessful || parsed.get("ok")?.asBoolean != true) {
+                            val msg = parsed.getAsJsonObject("error")?.get("message")?.asString
+                                ?: "HTTP ${resp.code}"
+                            throw IllegalStateException(msg)
+                        }
+                        return@withContext parsed.getAsJsonObject("data") ?: JsonObject()
+                    }
+                } catch (e: java.io.IOException) {
+                    lastErr = e
+                    if (attempt == 0) kotlinx.coroutines.delay(1500) else throw e
                 }
-                parsed.getAsJsonObject("data") ?: JsonObject()
             }
+            throw (lastErr ?: IllegalStateException("Server waking up (502), please retry"))
         }
 
     suspend fun uploadSpecialDocument(

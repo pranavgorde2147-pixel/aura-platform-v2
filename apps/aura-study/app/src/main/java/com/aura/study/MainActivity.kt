@@ -10,6 +10,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -117,8 +122,9 @@ class StudyClient(context: Context) {
     private val prefs = context.getSharedPreferences("aura_study_prefs", Context.MODE_PRIVATE)
     private val gson = Gson()
     private val http = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
+        .connectTimeout(45, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
     var baseUrl: String
@@ -190,19 +196,33 @@ class StudyClient(context: Context) {
             "DELETE" -> builder.delete(reqBody)
             else -> builder.method(method, reqBody ?: "{}".toRequestBody("application/json".toMediaType()))
         }
-        val resp = http.newCall(builder.build()).execute()
-        val raw = resp.body?.string() ?: "{}"
-        val obj = runCatching { gson.fromJson(raw, JsonObject::class.java) }.getOrNull() ?: JsonObject()
-        if (!resp.isSuccessful || obj.get("ok")?.asBoolean == false) {
-            val errEl = obj.get("error")
-            val msg = when {
-                errEl != null && errEl.isJsonObject -> errEl.asJsonObject.get("message")?.asString
-                errEl != null && errEl.isJsonPrimitive -> errEl.asString
-                else -> null
-            } ?: "HTTP ${resp.code}"
-            throw RuntimeException(msg)
+        var lastErr: Exception? = null
+        for (attempt in 0..1) {
+            try {
+                http.newCall(builder.build()).execute().use { resp ->
+                    if ((resp.code == 502 || resp.code == 503 || resp.code == 504) && attempt == 0) {
+                        kotlinx.coroutines.delay(1500)
+                        return@use
+                    }
+                    val raw = resp.body?.string() ?: "{}"
+                    val obj = runCatching { gson.fromJson(raw, JsonObject::class.java) }.getOrNull() ?: JsonObject()
+                    if (!resp.isSuccessful || obj.get("ok")?.asBoolean == false) {
+                        val errEl = obj.get("error")
+                        val msg = when {
+                            errEl != null && errEl.isJsonObject -> errEl.asJsonObject.get("message")?.asString
+                            errEl != null && errEl.isJsonPrimitive -> errEl.asString
+                            else -> null
+                        } ?: "HTTP ${resp.code}"
+                        throw RuntimeException(msg)
+                    }
+                    return@withContext if (obj.has("data") && obj.get("data").isJsonObject) obj.getAsJsonObject("data") else obj
+                }
+            } catch (e: java.io.IOException) {
+                lastErr = e
+                if (attempt == 0) kotlinx.coroutines.delay(1500) else throw e
+            }
         }
-        if (obj.has("data") && obj.get("data").isJsonObject) obj.getAsJsonObject("data") else obj
+        throw (lastErr ?: RuntimeException("Server waking up (502), please retry"))
     }
 
     fun parseArray(obj: JsonObject, key: String): List<JsonObject> {
@@ -847,7 +867,26 @@ fun StudyNotebookChatScreen(
                 }
                 if (sending) {
                     item {
-                        Text("Synthesizing from ${activeSources.size} sources...", color = StudyColors.Muted, fontSize = 13.sp)
+                        val inf = rememberInfiniteTransition(label = "study_working")
+                        val d1 by inf.animateFloat(0.25f, 1f, infiniteRepeatable(tween(550, delayMillis = 0), RepeatMode.Reverse), label = "d1")
+                        val d2 by inf.animateFloat(0.25f, 1f, infiniteRepeatable(tween(550, delayMillis = 180), RepeatMode.Reverse), label = "d2")
+                        val d3 by inf.animateFloat(0.25f, 1f, infiniteRepeatable(tween(550, delayMillis = 360), RepeatMode.Reverse), label = "d3")
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                            Box(contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 2.dp, color = StudyColors.Mint)
+                                Box(Modifier.size(22.dp).clip(CircleShape).background(StudyColors.Emerald), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.School, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text("Synthesizing", color = StudyColors.Mint, fontSize = 13.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf(d1, d2, d3).forEach { a ->
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(StudyColors.Mint.copy(alpha = a)))
+                                }
+                            }
+                        }
                     }
                 }
             }

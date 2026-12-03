@@ -63,14 +63,14 @@ class OpenAIProvider final : public IAIProvider {
     }
 
     auto http_resp = HttpClient::post_json(
-        url, payload, {{"Authorization", "Bearer " + cfg.api_key}}, 45000);
+        url, payload, {{"Authorization", "Bearer " + cfg.api_key}}, 90000);
     // Fallback: Groq / OpenAI-compatible providers can return HTTP 400 (e.g. tool_use_failed)
     // on complex delete/edit prompts; retry once without tools so chat still succeeds cleanly.
     if (http_resp.error_message.empty() && http_resp.status_code == 400 && payload.contains("tools")) {
       payload.erase("tools");
       payload.erase("tool_choice");
       http_resp = HttpClient::post_json(
-          url, payload, {{"Authorization", "Bearer " + cfg.api_key}}, 45000);
+          url, payload, {{"Authorization", "Bearer " + cfg.api_key}}, 90000);
     }
     if (!http_resp.error_message.empty()) {
       result.http_status = 502;
@@ -181,7 +181,7 @@ class GeminiProvider final : public IAIProvider {
       payload["systemInstruction"] = {{"parts", {{{"text", system_text}}}}};
     }
 
-    auto http_resp = HttpClient::post_json(url, payload, {}, 45000);
+    auto http_resp = HttpClient::post_json(url, payload, {}, 90000);
     if (!http_resp.error_message.empty()) {
       result.http_status = 502;
       result.error_code = "EXTERNAL_AI_UNREACHABLE";
@@ -285,7 +285,7 @@ class AnthropicProvider final : public IAIProvider {
         url,
         payload,
         {{"x-api-key", cfg.api_key}, {"anthropic-version", "2023-06-01"}},
-        45000);
+        90000);
     if (!http_resp.error_message.empty()) {
       result.http_status = 502;
       result.error_code = "EXTERNAL_AI_UNREACHABLE";
