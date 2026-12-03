@@ -77,10 +77,13 @@ data class HubTask(
     val serverId: String = "",
     val title: String,
     val time: String = "09:00",
+    val date: String = LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString(),
     val details: String = "",
     val priority: String = "medium",
+    val sourceApp: String = "hub",
     val completed: Boolean = false,
-    val autoMarked: Boolean = false
+    val autoMarked: Boolean = false,
+    val needsTime: Boolean = false
 )
 enum class HubDest { CHAT, TASKS, CALENDAR }
 
@@ -118,11 +121,7 @@ class HubClient(context: Context) {
     }
 
     fun loadTasks(): List<HubTask> {
-        val raw = prefs.getString("hub_tasks_v1", null) ?: return listOf(
-            HubTask(title = "Morning Review & Hydration", time = "08:30", details = "Check AURA Health & today's goals", priority = "medium"),
-            HubTask(title = "Study / Deep Work Block", time = "14:00", details = "Focused session in AURA Study", priority = "high"),
-            HubTask(title = "Evening Diary Recap", time = "21:00", details = "Review Daily Diary timeline", priority = "low")
-        )
+        val raw = prefs.getString("hub_tasks_v1", null) ?: return emptyList()
         return runCatching {
             val t = object : TypeToken<List<HubTask>>() {}.type
             gson.fromJson<List<HubTask>>(raw, t)
@@ -468,13 +467,17 @@ fun HubTasksScreen(client: HubClient, notifications: List<JsonObject>, onRefresh
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         TaskScheduler.schedulePeriodicCheck(context)
+        runCatching {
+            val synced = syncAllAppsToTasks(client, context)
+            tasks = synced
+        }
     }
 
     fun saveAndSchedule(next: List<HubTask>) {
-        val sorted = next.sortedBy { it.time }
+        val sorted = next.sortedWith(compareBy({ it.date }, { it.time == "TBD" }, { it.time }))
         tasks = sorted
         client.saveTasks(sorted)
-        sorted.filter { !it.completed }.forEach { t ->
+        sorted.filter { !it.completed && !it.needsTime && it.time.contains(":") }.forEach { t ->
             TaskScheduler.scheduleTaskReminder(context, t.id, t.title, t.time)
         }
     }
@@ -562,6 +565,40 @@ fun HubTasksScreen(client: HubClient, notifications: List<JsonObject>, onRefresh
             if (checkingAi) {
                 item {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp), color = HubColors.Amber)
+                }
+            }
+
+            // Missing-Time AI Prompt (e.g. "Tomorrow is DBMS exam" without timing)
+            val missingTimeTasks = tasks.filter { !it.completed && it.needsTime }
+            if (missingTimeTasks.isNotEmpty()) {
+                item {
+                    val firstMissing = missingTimeTasks.first()
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1405)),
+                        border = BorderStroke(1.dp, HubColors.Amber),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("AURA Needs Timing (${firstMissing.date})", color = HubColors.Amber, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(
+                                "I noticed \"${firstMissing.title}\" from ${firstMissing.sourceApp}. Can you tell me the timing so I can add it to Notification Hub & remind you?",
+                                color = HubColors.Text,
+                                fontSize = 13.sp
+                            )
+                            Button(
+                                onClick = {
+                                    editingTaskId = firstMissing.id
+                                    formTitle = firstMissing.title
+                                    formTime = "09:00"
+                                    formDetails = firstMissing.details
+                                    formPriority = firstMissing.priority
+                                    showEditor = true
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = HubColors.Amber, contentColor = Color.Black)
+                            ) { Text("Set Timing Now") }
+                        }
+                    }
                 }
             }
 
@@ -768,7 +805,8 @@ fun HubTasksScreen(client: HubClient, notifications: List<JsonObject>, onRefresh
                                     title = formTitle.trim(),
                                     time = cleanTime,
                                     details = formDetails.trim(),
-                                    priority = formPriority
+                                    priority = formPriority,
+                                    needsTime = false
                                 ) else it
                             }
                         }
@@ -784,13 +822,145 @@ fun HubTasksScreen(client: HubClient, notifications: List<JsonObject>, onRefresh
     }
 }
 
+suspend fun syncAllAppsToTasks(client: HubClient, context: Context): List<HubTask> {
+    val ist = java.time.ZoneId.of("Asia/Kolkata")
+    val today = LocalDate.now(ist)
+    val todayStr = today.toString()
+    val tomorrowStr = today.plusDays(1).toString()
+    val existing = client.loadTasks().toMutableList()
+
+    fun extractStr(obj: JsonObject, key: String): String {
+        obj.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.let { if (it.isNotBlank()) return it }
+        obj.getAsJsonObject("payload")?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.let { if (it.isNotBlank()) return it }
+        val pj = obj.get("payload_json")
+        if (pj != null) {
+            val pObj = when {
+                pj.isJsonObject -> pj.asJsonObject
+                pj.isJsonPrimitive -> runCatching { Gson().fromJson(pj.asString, JsonObject::class.java) }.getOrNull()
+                else -> null
+            }
+            pObj?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.let { if (it.isNotBlank()) return it }
+        }
+        return ""
+    }
+
+    fun parseTimeOrNull(text: String): String? {
+        val m24 = Regex("\\b([01]?\\d|2[0-3]):([0-5]\\d)\\b").find(text)
+        if (m24 != null) {
+            val h = m24.groupValues[1].padStart(2, '0')
+            val m = m24.groupValues[2]
+            return "$h:$m"
+        }
+        val m12 = Regex("\\b(1[0-2]|0?[1-9])\\s*(am|pm)\\b", RegexOption.IGNORE_CASE).find(text)
+        if (m12 != null) {
+            var h = m12.groupValues[1].toIntOrNull() ?: return null
+            val ampm = m12.groupValues[2].lowercase()
+            if (ampm == "pm" && h < 12) h += 12
+            if (ampm == "am" && h == 12) h = 0
+            return "${h.toString().padStart(2, '0')}:00"
+        }
+        return null
+    }
+
+    fun addIfNew(title: String, date: String, time: String?, details: String, source: String, priority: String) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) return
+        val dup = existing.any { it.title.equals(cleanTitle, ignoreCase = true) && it.date == date }
+        if (dup) return
+        val needsTime = time.isNullOrBlank()
+        val task = HubTask(
+            title = cleanTitle,
+            date = date,
+            time = time ?: "TBD",
+            details = details.trim(),
+            priority = priority,
+            sourceApp = source,
+            needsTime = needsTime
+        )
+        existing.add(task)
+        if (!needsTime) {
+            TaskScheduler.scheduleTaskReminder(context, task.id, task.title, task.time)
+        }
+    }
+
+    // 1. Pull Medicine & Wellness timings from AURA Health
+    runCatching {
+        val hRes = client.request("GET", "/api/apps/records?app_id=aura_health")
+        client.parseArray(hRes, "records").forEach { r ->
+            val title = r.get("title")?.asString ?: ""
+            val content = extractStr(r, "content")
+            val combined = "$title $content"
+            if (combined.contains("med", true) || combined.contains("tablet", true) || combined.contains("pill", true) || combined.contains("dose", true) || combined.contains("gym", true)) {
+                val t = parseTimeOrNull(combined)
+                val d = extractStr(r, "record_date").ifBlank { todayStr }
+                addIfNew(title.ifBlank { "Health / Medicine" }, d, t, content, "aura_health", "high")
+            }
+        }
+    }
+
+    // 2. Pull Daily Diary & Study events (e.g. "Tomorrow is DBMS exam")
+    listOf("aura_daily_diary", "aura_study", "aura_notification_hub", "aura_travel").forEach { app ->
+        runCatching {
+            val res = client.request("GET", "/api/apps/records?app_id=$app")
+            client.parseArray(res, "records").forEach { r ->
+                val title = r.get("title")?.asString ?: ""
+                val content = extractStr(r, "content").ifBlank { extractStr(r, "summary") }
+                val combined = "$title $content"
+                val explicitDate = extractStr(r, "record_date").ifBlank { extractStr(r, "due_date") }
+                val targetDate = when {
+                    combined.contains("tomorrow", true) -> tomorrowStr
+                    explicitDate.length >= 10 -> explicitDate.take(10)
+                    else -> todayStr
+                }
+                if (combined.contains("exam", true) || combined.contains("meet", true) || combined.contains("assign", true) || combined.contains("submit", true) || app == "aura_notification_hub") {
+                    val t = parseTimeOrNull(combined)
+                    addIfNew(title.ifBlank { content.take(48) }, targetDate, t, content, app, if (combined.contains("exam", true)) "high" else "medium")
+                }
+            }
+        }
+    }
+
+    // 3. Pull Brain Memories for cross-app reminders
+    runCatching {
+        val mRes = client.request("GET", "/api/brain/memories?limit=25")
+        client.parseArray(mRes, "memories").forEach { m ->
+            val content = m.get("content")?.asString ?: ""
+            val src = m.get("source_app")?.asString ?: "brain"
+            if (content.contains("tomorrow", true) && (content.contains("exam", true) || content.contains("meet", true) || content.contains("assignment", true))) {
+                val t = parseTimeOrNull(content)
+                addIfNew(content.take(50), tomorrowStr, t, content, src, "high")
+            }
+        }
+    }
+
+    val sorted = existing.sortedWith(compareBy({ it.date }, { it.time == "TBD" }, { it.time }))
+    client.saveTasks(sorted)
+    return sorted
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HubCalendarScreen(client: HubClient, onRefresh: () -> Unit, onBack: () -> Unit) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var month by remember { mutableStateOf(YearMonth.now()) }
-    var selected by remember { mutableStateOf(LocalDate.now()) }
+    val ist = remember { java.time.ZoneId.of("Asia/Kolkata") }
+    var month by remember { mutableStateOf(YearMonth.now(ist)) }
+    var selected by remember { mutableStateOf(LocalDate.now(ist)) }
+    var tasks by remember { mutableStateOf(client.loadTasks()) }
+    var syncing by remember { mutableStateOf(false) }
     var aiPlan by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        syncing = true
+        runCatching { tasks = syncAllAppsToTasks(client, context) }
+        syncing = false
+    }
+
+    val selectedStr = selected.toString()
+    val dayTasks = remember(tasks, selectedStr) {
+        tasks.filter { it.date == selectedStr }.sortedWith(compareBy({ it.time == "TBD" }, { it.time }))
+    }
+    val datesWithData = remember(tasks) { tasks.map { it.date }.toSet() }
 
     Scaffold(
         containerColor = HubColors.Bg,
@@ -798,64 +968,118 @@ fun HubCalendarScreen(client: HubClient, onRefresh: () -> Unit, onBack: () -> Un
             TopAppBar(
                 title = { Text("Dynamic Calendar & AI", fontWeight = FontWeight.SemiBold, fontSize = 18.sp) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) } },
+                actions = {
+                    IconButton(onClick = {
+                        syncing = true
+                        scope.launch {
+                            runCatching { tasks = syncAllAppsToTasks(client, context) }
+                            syncing = false
+                        }
+                    }) { Icon(Icons.Default.Refresh, null, tint = HubColors.Mint) }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = HubColors.Sidebar)
             )
         }
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Card(colors = CardDefaults.cardColors(containerColor = HubColors.Surface), border = BorderStroke(1.dp, HubColors.Border)) {
-                Column(Modifier.padding(14.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { month = month.minusMonths(1) }) { Icon(Icons.Default.ChevronLeft, null) }
-                        Text("${month.month.name.lowercase().replaceFirstChar { it.uppercase() }} ${month.year}", color = HubColors.Text, fontWeight = FontWeight.Bold)
-                        IconButton(onClick = { month = month.plusMonths(1) }) { Icon(Icons.Default.ChevronRight, null) }
-                    }
-                    val firstDay = month.atDay(1).dayOfWeek.value % 7
-                    val daysInMonth = month.lengthOfMonth()
-                    val cells = List(firstDay) { null } + (1..daysInMonth).map { month.atDay(it) }
-                    cells.chunked(7).forEach { week ->
-                        Row(Modifier.fillMaxWidth()) {
-                            for (i in 0 until 7) {
-                                val d = week.getOrNull(i)
-                                Box(
-                                    modifier = Modifier.weight(1f).height(36.dp).clip(CircleShape).background(if (d == selected) Color.White else Color.Transparent).clickable(enabled = d != null) { if (d != null) selected = d },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (d != null) Text("${d.dayOfMonth}", color = if (d == selected) Color.Black else HubColors.Text, fontSize = 12.sp, textAlign = TextAlign.Center)
+        LazyColumn(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (syncing) item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = HubColors.Mint) }
+            item {
+                Card(colors = CardDefaults.cardColors(containerColor = HubColors.Surface), border = BorderStroke(1.dp, HubColors.Border)) {
+                    Column(Modifier.padding(14.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { month = month.minusMonths(1) }) { Icon(Icons.Default.ChevronLeft, null) }
+                            Text("${month.month.name.lowercase().replaceFirstChar { it.uppercase() }} ${month.year}", color = HubColors.Text, fontWeight = FontWeight.Bold)
+                            IconButton(onClick = { month = month.plusMonths(1) }) { Icon(Icons.Default.ChevronRight, null) }
+                        }
+                        val firstDay = month.atDay(1).dayOfWeek.value % 7
+                        val daysInMonth = month.lengthOfMonth()
+                        val cells = List(firstDay) { null } + (1..daysInMonth).map { month.atDay(it) }
+                        cells.chunked(7).forEach { week ->
+                            Row(Modifier.fillMaxWidth()) {
+                                for (i in 0 until 7) {
+                                    val d = week.getOrNull(i)
+                                    val hasDot = d != null && datesWithData.contains(d.toString())
+                                    Box(
+                                        modifier = Modifier.weight(1f).height(38.dp).clip(CircleShape).background(if (d == selected) Color.White else Color.Transparent).clickable(enabled = d != null) { if (d != null) selected = d },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (d != null) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text("${d.dayOfMonth}", color = if (d == selected) Color.Black else HubColors.Text, fontSize = 12.sp, textAlign = TextAlign.Center)
+                                                if (hasDot) Box(Modifier.size(4.dp).clip(CircleShape).background(if (d == selected) Color.Black else HubColors.Mint))
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = {
-                        scope.launch {
-                            runCatching {
-                                val res = client.request("POST", "/api/brain/chat", mapOf("message" to "Frame my schedule for tomorrow based on my diary and tasks."))
-                                aiPlan = res.get("reply")?.asString ?: ""
-                                onRefresh()
+
+            item {
+                Text("Tasks for $selectedStr (${dayTasks.size})", color = HubColors.Text, fontWeight = FontWeight.SemiBold)
+            }
+
+            if (dayTasks.isEmpty()) {
+                item {
+                    Text(
+                        "No data or scheduled tasks for $selectedStr.",
+                        color = HubColors.Muted,
+                        fontSize = 13.sp
+                    )
+                }
+            } else {
+                items(dayTasks, key = { it.id }) { t ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = HubColors.Surface),
+                        border = BorderStroke(1.dp, if (t.needsTime) HubColors.Amber else HubColors.Border)
+                    ) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("${t.time} • ${t.title}", color = HubColors.Text, fontWeight = FontWeight.SemiBold)
+                                Text("Source: ${t.sourceApp}", color = HubColors.Mint, fontSize = 11.sp)
+                                if (t.needsTime) {
+                                    Text("Can you tell me the timing so I can add a reminder?", color = HubColors.Amber, fontSize = 12.sp)
+                                }
                             }
                         }
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { Text("Frame Tomorrow") }
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            runCatching {
-                                val res = client.request("POST", "/api/brain/chat", mapOf("message" to "Plan my next month schedule and key milestones."))
-                                aiPlan = res.get("reply")?.asString ?: ""
+                    }
+                }
+            }
+
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                runCatching {
+                                    val res = client.request("POST", "/api/brain/chat", mapOf("message" to "Frame my schedule for tomorrow based on my Daily Diary, Health medicines, and tasks."))
+                                    aiPlan = res.get("reply")?.asString ?: ""
+                                    onRefresh()
+                                }
                             }
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { Text("Plan Next Month") }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Frame Tomorrow") }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                runCatching {
+                                    val res = client.request("POST", "/api/brain/chat", mapOf("message" to "Plan my next month schedule and key milestones."))
+                                    aiPlan = res.get("reply")?.asString ?: ""
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Plan Next Month") }
+                }
             }
             if (aiPlan.isNotBlank()) {
-                Card(colors = CardDefaults.cardColors(containerColor = HubColors.Surface), border = BorderStroke(1.dp, HubColors.Border)) {
-                    Text(aiPlan, color = HubColors.Text, fontSize = 13.sp, modifier = Modifier.padding(14.dp))
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = HubColors.Surface), border = BorderStroke(1.dp, HubColors.Border)) {
+                        Text(aiPlan, color = HubColors.Text, fontSize = 13.sp, modifier = Modifier.padding(14.dp))
+                    }
                 }
             }
         }
