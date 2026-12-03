@@ -76,7 +76,10 @@ class DiaryVoiceService : Service() {
         }
 
         fun clearBuffer(context: Context) {
-            context.startService(Intent(context, DiaryVoiceService::class.java).apply { action = ACTION_CLEAR_BUFFER })
+            _state.value = _state.value.copy(bufferText = "", livePartialText = "", statusText = "Ready")
+            if (_state.value.isListening) {
+                context.startService(Intent(context, DiaryVoiceService::class.java).apply { action = ACTION_CLEAR_BUFFER })
+            }
         }
     }
 
@@ -411,10 +414,12 @@ class DiaryVoiceService : Service() {
                 "POST",
                 "/api/apps/records",
                 mapOf(
+                    "app_id" to "aura_daily_diary",
                     "record_type" to "diary_hour",
                     "record_date" to today,
                     "title" to "$hourLabel • Hour Summary",
-                    "content" to summary
+                    "content" to summary,
+                    "payload" to mapOf("record_date" to today, "content" to summary)
                 )
             )
 

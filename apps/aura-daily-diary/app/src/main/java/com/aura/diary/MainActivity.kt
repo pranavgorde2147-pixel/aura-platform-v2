@@ -342,7 +342,7 @@ fun DiaryMainShell(client: DiaryClient, onLogout: () -> Unit) {
     fun refreshRecords() {
         scope.launch {
             runCatching {
-                val res = client.request("GET", "/api/apps/aura_daily_diary/dashboard")
+                val res = client.request("GET", "/api/apps/records?app_id=aura_daily_diary")
                 records = client.parseArray(res, "records")
             }
         }
@@ -588,14 +588,33 @@ fun DiaryCalendarScreen(
     var entryContent by remember { mutableStateOf("") }
 
     val selectedStr = selectedDate.format(DateTimeFormatter.ISO_LOCAL_DATE)
+
+    fun extractField(r: JsonObject, key: String): String {
+        r.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.let { if (it.isNotBlank()) return it }
+        r.getAsJsonObject("payload")?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.let { if (it.isNotBlank()) return it }
+        val pj = r.get("payload_json")
+        if (pj != null) {
+            val obj = when {
+                pj.isJsonObject -> pj.asJsonObject
+                pj.isJsonPrimitive -> runCatching { Gson().fromJson(pj.asString, JsonObject::class.java) }.getOrNull()
+                else -> null
+            }
+            obj?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.let { if (it.isNotBlank()) return it }
+        }
+        return ""
+    }
+
     val dayRecords = remember(records, selectedStr) {
         records.filter {
-            val d = it.get("record_date")?.asString ?: it.get("created_at")?.asString ?: ""
+            val d = extractField(it, "record_date").ifBlank { it.get("created_at")?.asString ?: "" }
             d.startsWith(selectedStr)
         }
     }
     val datesWithEntries = remember(records) {
-        records.mapNotNull { (it.get("record_date")?.asString ?: it.get("created_at")?.asString)?.take(10) }.toSet()
+        records.mapNotNull {
+            val d = extractField(it, "record_date").ifBlank { it.get("created_at")?.asString ?: "" }
+            d.take(10).takeIf { s -> s.length == 10 }
+        }.toSet()
     }
 
     Scaffold(
@@ -675,7 +694,7 @@ fun DiaryCalendarScreen(
             items(dayRecords) { r ->
                 val id = r.get("id")?.asString ?: ""
                 val title = r.get("title")?.asString ?: "Diary Entry"
-                val content = r.get("content")?.asString ?: ""
+                val content = extractField(r, "content")
                 Card(colors = CardDefaults.cardColors(containerColor = DiaryColors.Surface), border = BorderStroke(1.dp, DiaryColors.Border), shape = RoundedCornerShape(14.dp)) {
                     Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -716,10 +735,12 @@ fun DiaryCalendarScreen(
                     scope.launch {
                         runCatching {
                             val payload = mapOf(
+                                "app_id" to "aura_daily_diary",
                                 "record_type" to "diary_hour",
                                 "record_date" to selectedStr,
                                 "title" to "${entryHour.trim()} • ${entryTitle.trim().ifBlank { "Diary" }}",
-                                "content" to entryContent.trim()
+                                "content" to entryContent.trim(),
+                                "payload" to mapOf("record_date" to selectedStr, "content" to entryContent.trim())
                             )
                             if (editingId == null) client.request("POST", "/api/apps/records", payload)
                             else client.request("PUT", "/api/apps/records/$editingId", payload)
@@ -875,34 +896,75 @@ fun DiaryVoiceScreen(client: DiaryClient, onRefresh: () -> Unit, onBack: () -> U
                             color = if (bufferText.isBlank()) DiaryColors.Muted else DiaryColors.Text,
                             fontSize = 13.sp
                         )
+                        var sendingSummary by remember { mutableStateOf(false) }
+                        var sendFeedback by remember { mutableStateOf("") }
+
+                        if (sendFeedback.isNotBlank()) {
+                            Text(sendFeedback, color = DiaryColors.Mint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+
                         Button(
                             onClick = {
                                 if (agentState.isListening) {
                                     DiaryVoiceService.syncNow(context)
+                                    sendFeedback = "Syncing current buffer in background..."
                                 } else {
+                                    sendingSummary = true
+                                    sendFeedback = ""
+                                    statusNote = ""
                                     scope.launch {
                                         runCatching {
-                                            val res = client.request("POST", "/api/apps/ingest", mapOf("text" to bufferText))
-                                            val summary = res.get("summary")?.asString ?: res.get("reply")?.asString ?: bufferText.take(400)
                                             val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+                                            val hourLabel = java.text.SimpleDateFormat("HH:00", Locale.getDefault()).format(java.util.Date())
+                                            val ingestSummary = runCatching {
+                                                val res = client.request("POST", "/api/apps/ingest", mapOf(
+                                                    "source_app" to "aura_daily_diary",
+                                                    "text" to bufferText,
+                                                    "record_date" to today,
+                                                    "hour_label" to hourLabel
+                                                ))
+                                                res.get("summary")?.asString ?: res.get("reply")?.asString
+                                            }.getOrNull()
+
+                                            val chatSummary = ingestSummary ?: runCatching {
+                                                val chatRes = client.request("POST", "/api/brain/chat", mapOf(
+                                                    "message" to "Summarize this daily diary transcript into concise bullet points:\n$bufferText"
+                                                ))
+                                                chatRes.get("reply")?.asString
+                                            }.getOrNull()
+
+                                            val finalSummary = (chatSummary ?: bufferText).trim()
                                             client.request("POST", "/api/apps/records", mapOf(
+                                                "app_id" to "aura_daily_diary",
                                                 "record_type" to "diary_hour",
                                                 "record_date" to today,
-                                                "title" to "Voice Diary Summary",
-                                                "content" to summary
+                                                "title" to "$hourLabel • Voice Diary Summary",
+                                                "content" to finalSummary,
+                                                "payload" to mapOf("record_date" to today, "content" to finalSummary)
                                             ))
                                             client.localBuffer = ""
                                             DiaryVoiceService.clearBuffer(context)
-                                            statusNote = ""
                                             onRefresh()
-                                        }.onFailure { statusNote = it.message ?: "Sync failed" }
+                                            sendFeedback = "Saved summary to $today Calendar Entries!"
+                                        }.onFailure { err ->
+                                            statusNote = err.message ?: "Failed to save summary"
+                                        }
+                                        sendingSummary = false
                                     }
                                 }
                             },
-                            enabled = bufferText.isNotBlank(),
+                            enabled = bufferText.isNotBlank() && !sendingSummary,
                             colors = ButtonDefaults.buttonColors(containerColor = DiaryColors.Emerald),
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("Send to AI & Save Summary") }
+                        ) {
+                            if (sendingSummary) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Summarizing & Saving...")
+                            } else {
+                                Text("Send to AI & Save Summary")
+                            }
+                        }
                     }
                 }
             }
