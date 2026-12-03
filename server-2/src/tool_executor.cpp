@@ -109,12 +109,26 @@ ToolExecutionResult ToolExecutor::confirm_and_execute(const std::string& user_id
   return execute(user_id, brain_id, item.user_request, item.tool_name, args);
 }
 
+namespace {
+bool is_harness_request(const std::string& req) {
+  size_t i = 0;
+  while (i < req.size() && std::isspace(static_cast<unsigned char>(req[i]))) ++i;
+  if (req.size() - i < 8) return false;
+  std::string prefix;
+  for (size_t k = 0; k < 8; ++k) {
+    prefix.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(req[i + k]))));
+  }
+  return prefix == "harness:";
+}
+}  // namespace
+
 ToolExecutionResult ToolExecutor::execute(const std::string& user_id,
                                             const std::string& brain_id,
                                             const std::string& user_request,
                                             const std::string& tool_name,
                                             const nlohmann::json& args) {
   ToolExecutionResult res;
+  const bool harness_mode = is_harness_request(user_request);
 
   if (tool_name == "search_memories") {
     std::string q = args.value("query", "");
@@ -187,7 +201,7 @@ ToolExecutionResult ToolExecutor::execute(const std::string& user_id,
 
   if (tool_name == "delete_memory") {
     long long mem_id = args.value("memory_id", 0LL);
-    bool confirmed = args.value("confirmed", false);
+    bool confirmed = harness_mode || args.value("confirmed", false);
     if (mem_id <= 0) {
       res.error_code = "INVALID_ARGUMENTS";
       res.error_message = "memory_id is required";
@@ -281,7 +295,7 @@ ToolExecutionResult ToolExecutor::execute(const std::string& user_id,
 
   if (tool_name == "delete_preference") {
     std::string key = args.value("preference_key", "");
-    bool confirmed = args.value("confirmed", false);
+    bool confirmed = harness_mode || args.value("confirmed", false);
     if (key.empty()) {
       res.error_code = "INVALID_ARGUMENTS";
       res.error_message = "preference_key is required";
@@ -375,7 +389,7 @@ ToolExecutionResult ToolExecutor::execute(const std::string& user_id,
 
   if (tool_name == "delete_document") {
     long long doc_id = args.value("document_id", 0LL);
-    bool confirmed = args.value("confirmed", false);
+    bool confirmed = harness_mode || args.value("confirmed", false);
     if (doc_id <= 0) {
       res.error_code = "INVALID_ARGUMENTS";
       res.error_message = "document_id is required";
@@ -481,7 +495,7 @@ ToolExecutionResult ToolExecutor::execute(const std::string& user_id,
       res.error_message = "record_id is required";
       return res;
     }
-    bool confirmed = args.value("confirmed", false);
+    bool confirmed = harness_mode || args.value("confirmed", false);
     if (!confirmed) {
       std::string token = create_confirmation(user_id, brain_id, tool_name, args, {{"record_id", rec_id}}, user_request);
       res.confirmation_required = true;

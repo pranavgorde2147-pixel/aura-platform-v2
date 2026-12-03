@@ -9,6 +9,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -600,6 +606,7 @@ fun ChatGptChatScreen(
 
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    var isHarnessActive by remember { mutableStateOf(false) }
     var showPlusMenu by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
 
@@ -622,6 +629,7 @@ fun ChatGptChatScreen(
         )
         onUpdateThread(withUser)
         input = ""
+        isHarnessActive = prompt.lowercase().startsWith("harness:")
         sending = true
 
         scope.launch {
@@ -872,10 +880,41 @@ fun ChatGptChatScreen(
                 }
                 if (sending) {
                     item {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AuraEmblem(size = 28, bg = AuraColors.Indigo, fg = Color.White)
+                        val inf = rememberInfiniteTransition(label = "aura_working")
+                        val dot1 by inf.animateFloat(0.25f, 1f, infiniteRepeatable(tween(550, delayMillis = 0), RepeatMode.Reverse), label = "d1")
+                        val dot2 by inf.animateFloat(0.25f, 1f, infiniteRepeatable(tween(550, delayMillis = 180), RepeatMode.Reverse), label = "d2")
+                        val dot3 by inf.animateFloat(0.25f, 1f, infiniteRepeatable(tween(550, delayMillis = 360), RepeatMode.Reverse), label = "d3")
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(34.dp),
+                                    strokeWidth = 2.dp,
+                                    color = AuraColors.Mint
+                                )
+                                AuraEmblem(size = 24, bg = AuraColors.Indigo, fg = Color.White)
+                            }
                             Spacer(Modifier.width(12.dp))
-                            Text("Thinking...", color = AuraColors.Muted, fontSize = 14.sp)
+                            Text(
+                                if (isHarnessActive) "Executing harness task" else "Thinking",
+                                color = if (isHarnessActive) AuraColors.Mint else AuraColors.Muted,
+                                fontSize = 14.sp,
+                                fontWeight = if (isHarnessActive) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                listOf(dot1, dot2, dot3).forEach { alpha ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(AuraColors.Mint.copy(alpha = alpha))
+                                    )
+                                }
+                            }
                         }
                     }
                 }
