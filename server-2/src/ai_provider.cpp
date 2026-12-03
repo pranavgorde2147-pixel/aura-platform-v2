@@ -27,9 +27,10 @@ class OpenAIProvider final : public IAIProvider {
 
     nlohmann::json msg_arr = nlohmann::json::array();
     for (const auto& m : messages) {
+      if (m.role != "tool" && m.content.empty() && m.tool_calls.empty()) continue;
       nlohmann::json jm = {{"role", m.role}, {"content", m.content}};
       if (m.role == "tool") {
-        jm["tool_call_id"] = m.tool_call_id;
+        jm["tool_call_id"] = m.tool_call_id.empty() ? "call_0" : m.tool_call_id;
         if (!m.name.empty()) jm["name"] = m.name;
       } else if (m.role == "assistant" && !m.tool_calls.empty()) {
         nlohmann::json tcs = nlohmann::json::array();
@@ -54,13 +55,23 @@ class OpenAIProvider final : public IAIProvider {
     nlohmann::json payload = {
         {"model", cfg.model.empty() ? "gpt-4o-mini" : cfg.model},
         {"messages", msg_arr},
-        {"tools", tools_arr},
-        {"tool_choice", "auto"},
         {"temperature", 0.2},
     };
+    if (!tools_arr.empty()) {
+      payload["tools"] = tools_arr;
+      payload["tool_choice"] = "auto";
+    }
 
     auto http_resp = HttpClient::post_json(
         url, payload, {{"Authorization", "Bearer " + cfg.api_key}}, 45000);
+    // Fallback: Groq / OpenAI-compatible providers can return HTTP 400 (e.g. tool_use_failed)
+    // on complex delete/edit prompts; retry once without tools so chat still succeeds cleanly.
+    if (http_resp.error_message.empty() && http_resp.status_code == 400 && payload.contains("tools")) {
+      payload.erase("tools");
+      payload.erase("tool_choice");
+      http_resp = HttpClient::post_json(
+          url, payload, {{"Authorization", "Bearer " + cfg.api_key}}, 45000);
+    }
     if (!http_resp.error_message.empty()) {
       result.http_status = 502;
       result.error_code = "EXTERNAL_AI_UNREACHABLE";

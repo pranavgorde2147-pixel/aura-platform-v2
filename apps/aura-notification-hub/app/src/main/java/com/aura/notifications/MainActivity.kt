@@ -1,9 +1,13 @@
 package com.aura.notifications
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -68,6 +72,16 @@ object HubColors {
 }
 
 data class HubChatMsg(val id: String = UUID.randomUUID().toString(), val isUser: Boolean, val text: String)
+data class HubTask(
+    val id: String = UUID.randomUUID().toString(),
+    val serverId: String = "",
+    val title: String,
+    val time: String = "09:00",
+    val details: String = "",
+    val priority: String = "medium",
+    val completed: Boolean = false,
+    val autoMarked: Boolean = false
+)
 enum class HubDest { CHAT, TASKS, CALENDAR }
 
 class HubClient(context: Context) {
@@ -96,6 +110,22 @@ class HubClient(context: Context) {
         return runCatching {
             val t = object : TypeToken<List<HubChatMsg>>() {}.type
             gson.fromJson<List<HubChatMsg>>(raw, t)
+        }.getOrNull() ?: emptyList()
+    }
+
+    fun saveTasks(list: List<HubTask>) {
+        prefs.edit().putString("hub_tasks_v1", gson.toJson(list)).apply()
+    }
+
+    fun loadTasks(): List<HubTask> {
+        val raw = prefs.getString("hub_tasks_v1", null) ?: return listOf(
+            HubTask(title = "Morning Review & Hydration", time = "08:30", details = "Check AURA Health & today's goals", priority = "medium"),
+            HubTask(title = "Study / Deep Work Block", time = "14:00", details = "Focused session in AURA Study", priority = "high"),
+            HubTask(title = "Evening Diary Recap", time = "21:00", details = "Review Daily Diary timeline", priority = "low")
+        )
+        return runCatching {
+            val t = object : TypeToken<List<HubTask>>() {}.type
+            gson.fromJson<List<HubTask>>(raw, t)
         }.getOrNull() ?: emptyList()
     }
 
@@ -416,57 +446,341 @@ fun HubChatScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HubTasksScreen(client: HubClient, notifications: List<JsonObject>, onRefresh: () -> Unit, onBack: () -> Unit) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var title by remember { mutableStateOf("") }
+    var tasks by remember { mutableStateOf(client.loadTasks().sortedBy { it.time }) }
     var status by remember { mutableStateOf("") }
+    var checkingAi by remember { mutableStateOf(false) }
+
+    var showEditor by remember { mutableStateOf(false) }
+    var editingTaskId by remember { mutableStateOf<String?>(null) }
+    var formTitle by remember { mutableStateOf("") }
+    var formTime by remember { mutableStateOf("09:00") }
+    var formDetails by remember { mutableStateOf("") }
+    var formPriority by remember { mutableStateOf("medium") }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        TaskScheduler.schedulePeriodicCheck(context)
+    }
+
+    fun saveAndSchedule(next: List<HubTask>) {
+        val sorted = next.sortedBy { it.time }
+        tasks = sorted
+        client.saveTasks(sorted)
+        sorted.filter { !it.completed }.forEach { t ->
+            TaskScheduler.scheduleTaskReminder(context, t.id, t.title, t.time)
+        }
+    }
+
+    fun runAiAutoCheck() {
+        val pending = tasks.filter { !it.completed }
+        if (pending.isEmpty()) {
+            status = "All tasks are already completed!"
+            return
+        }
+        checkingAi = true
+        scope.launch {
+            runCatching {
+                val memRes = client.request("GET", "/api/brain/memories?limit=30")
+                val memories = client.parseArray(memRes, "memories")
+                val memText = memories.joinToString("\n") { it.get("content")?.asString ?: "" }
+                val taskTitles = pending.joinToString("; ") { "${it.id}:${it.title}" }
+                val chatRes = client.request(
+                    "POST",
+                    "/api/brain/chat",
+                    mapOf(
+                        "message" to "Check these pending tasks against my recent Brain memories/diary logs and list ONLY the task IDs that are clearly completed (comma-separated, or NONE).\nPending: $taskTitles\nMemories:\n$memText"
+                    )
+                )
+                val reply = chatRes.get("reply")?.asString ?: ""
+                var marked = 0
+                val updated = tasks.map { t ->
+                    if (!t.completed && reply.contains(t.id)) {
+                        marked += 1
+                        t.copy(completed = true, autoMarked = true)
+                    } else t
+                }
+                if (marked > 0) {
+                    saveAndSchedule(updated)
+                    status = "AURA auto-marked $marked completed task(s)!"
+                } else {
+                    status = "Checked AURA Brain: no new completions detected yet."
+                }
+            }.onFailure { status = it.message ?: "AI check failed" }
+            checkingAi = false
+        }
+    }
 
     Scaffold(
         containerColor = HubColors.Bg,
         topBar = {
             TopAppBar(
-                title = { Text("Alerts & Tasks", fontWeight = FontWeight.SemiBold, fontSize = 18.sp) },
+                title = {
+                    Column {
+                        Text("Daily Task Timeline", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                        Text("${tasks.count { it.completed }}/${tasks.size} completed", color = HubColors.Mint, fontSize = 11.sp)
+                    }
+                },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) } },
+                actions = {
+                    IconButton(onClick = { runAiAutoCheck() }, enabled = !checkingAi) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = "AI Auto-Mark", tint = HubColors.Amber)
+                    }
+                    FilledTonalButton(onClick = {
+                        editingTaskId = null
+                        formTitle = ""
+                        formTime = "09:00"
+                        formDetails = ""
+                        formPriority = "medium"
+                        showEditor = true
+                    }) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add")
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = HubColors.Sidebar)
             )
         }
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (status.isNotBlank()) item { Text(status, color = HubColors.Mint, fontSize = 12.sp) }
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, placeholder = { Text("Quick add task...") }, singleLine = true, modifier = Modifier.weight(1f))
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                runCatching {
-                                    client.request("POST", "/api/notifications", mapOf("title" to title.trim(), "priority" to "high"))
-                                    title = ""; status = "Task added"; onRefresh()
-                                }.onFailure { status = it.message ?: "Failed" }
-                            }
-                        },
-                        enabled = title.isNotBlank()
-                    ) { Text("Add") }
+        LazyColumn(
+            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp)
+        ) {
+            if (status.isNotBlank()) {
+                item {
+                    Text(status, color = HubColors.Mint, fontSize = 12.sp, modifier = Modifier.padding(bottom = 10.dp))
                 }
             }
-            items(notifications) { n ->
-                val id = n.get("id")?.asString ?: ""
-                val nTitle = n.get("title")?.asString ?: "Task"
-                val nBody = n.get("message")?.asString ?: ""
-                Card(colors = CardDefaults.cardColors(containerColor = HubColors.Surface), border = BorderStroke(1.dp, HubColors.Border)) {
-                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(nTitle, color = HubColors.Text, fontWeight = FontWeight.SemiBold)
-                            if (nBody.isNotBlank()) Text(nBody, color = HubColors.Muted, fontSize = 12.sp)
+            if (checkingAi) {
+                item {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp), color = HubColors.Amber)
+                }
+            }
+
+            // Vertical Task Graph: One Vertical Line + One Status Dot per Task
+            items(tasks.indices.toList(), key = { idx -> tasks[idx].id }) { idx ->
+                val task = tasks[idx]
+                val isLast = idx == tasks.lastIndex
+                val dotColor = when {
+                    task.completed -> HubColors.Mint
+                    task.priority == "high" -> HubColors.Amber
+                    else -> Color.White
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    // Left Vertical Line + Dot Column
+                    Column(
+                        modifier = Modifier.width(34.dp).fillMaxHeight(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 14.dp)
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(if (task.completed) dotColor else HubColors.Bg)
+                                .clickable {
+                                    saveAndSchedule(tasks.map { if (it.id == task.id) it.copy(completed = !it.completed, autoMarked = false) else it })
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (task.completed) {
+                                Icon(Icons.Default.Check, null, tint = Color.Black, modifier = Modifier.size(11.dp))
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor.copy(alpha = 0.25f))
+                                )
+                            }
                         }
-                        if (id.isNotBlank()) {
-                            IconButton(onClick = { scope.launch { runCatching { client.request("DELETE", "/api/notifications/$id"); onRefresh() } } }) {
-                                Icon(Icons.Default.Done, null, tint = HubColors.Mint)
+                        if (!isLast) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.dp)
+                                    .weight(1f)
+                                    .background(if (task.completed) HubColors.Mint.copy(alpha = 0.5f) else HubColors.Border)
+                            )
+                        }
+                    }
+
+                    // Right Task Card
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = HubColors.Surface),
+                        border = BorderStroke(1.dp, if (task.completed) HubColors.Mint.copy(alpha = 0.4f) else HubColors.Border),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f).padding(bottom = 12.dp)
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Surface(color = HubColors.SurfaceAlt, shape = RoundedCornerShape(8.dp)) {
+                                        Text(
+                                            task.time,
+                                            color = HubColors.Mint,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    if (task.autoMarked) {
+                                        Text("Auto-marked", color = HubColors.Amber, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Row {
+                                    IconButton(
+                                        onClick = {
+                                            editingTaskId = task.id
+                                            formTitle = task.title
+                                            formTime = task.time
+                                            formDetails = task.details
+                                            formPriority = task.priority
+                                            showEditor = true
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) { Icon(Icons.Default.Edit, null, tint = HubColors.Muted, modifier = Modifier.size(16.dp)) }
+                                    IconButton(
+                                        onClick = { saveAndSchedule(tasks.filterNot { it.id == task.id }) },
+                                        modifier = Modifier.size(30.dp)
+                                    ) { Icon(Icons.Default.DeleteOutline, null, tint = HubColors.Coral, modifier = Modifier.size(16.dp)) }
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                task.title,
+                                color = if (task.completed) HubColors.Muted else HubColors.Text,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp
+                            )
+                            if (task.details.isNotBlank()) {
+                                Text(task.details, color = HubColors.Muted, fontSize = 12.sp)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        saveAndSchedule(tasks.map { if (it.id == task.id) it.copy(completed = !it.completed, autoMarked = false) else it })
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(if (task.completed) "Completed ✓" else "Mark Done", fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (notifications.isNotEmpty()) {
+                item {
+                    Text(
+                        "Cross-App Alerts (${notifications.size})",
+                        color = HubColors.Text,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
+                    )
+                }
+                items(notifications) { n ->
+                    val id = n.get("id")?.asString ?: ""
+                    val nTitle = n.get("title")?.asString ?: "Alert"
+                    val nBody = n.get("message")?.asString ?: ""
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = HubColors.Surface),
+                        border = BorderStroke(1.dp, HubColors.Border),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    ) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(nTitle, color = HubColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                if (nBody.isNotBlank()) Text(nBody, color = HubColors.Muted, fontSize = 12.sp)
+                            }
+                            if (id.isNotBlank()) {
+                                IconButton(onClick = { scope.launch { runCatching { client.request("DELETE", "/api/notifications/$id"); onRefresh() } } }) {
+                                    Icon(Icons.Default.Done, null, tint = HubColors.Mint)
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showEditor) {
+        AlertDialog(
+            containerColor = HubColors.Surface,
+            onDismissRequest = { showEditor = false },
+            title = { Text(if (editingTaskId == null) "Add Task to Timeline" else "Edit Task", color = HubColors.Text) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = formTitle, onValueChange = { formTitle = it }, label = { Text("Task Title") }, singleLine = true)
+                    OutlinedTextField(value = formTime, onValueChange = { formTime = it }, label = { Text("Time (HH:mm, e.g. 14:30)") }, singleLine = true)
+                    OutlinedTextField(value = formDetails, onValueChange = { formDetails = it }, label = { Text("Details (optional)") }, minLines = 2)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("high", "medium", "low").forEach { p ->
+                            FilterChip(selected = formPriority == p, onClick = { formPriority = p }, label = { Text(p, fontSize = 11.sp) })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleanTime = formTime.trim().ifBlank { "09:00" }
+                        val updatedList = if (editingTaskId == null) {
+                            val newTask = HubTask(
+                                title = formTitle.trim(),
+                                time = cleanTime,
+                                details = formDetails.trim(),
+                                priority = formPriority
+                            )
+                            scope.launch {
+                                runCatching {
+                                    client.request("POST", "/api/apps/records", mapOf(
+                                        "app_id" to "aura_notification_hub",
+                                        "record_type" to "task",
+                                        "title" to "${newTask.time} • ${newTask.title}",
+                                        "content" to newTask.details
+                                    ))
+                                }
+                            }
+                            tasks + newTask
+                        } else {
+                            tasks.map {
+                                if (it.id == editingTaskId) it.copy(
+                                    title = formTitle.trim(),
+                                    time = cleanTime,
+                                    details = formDetails.trim(),
+                                    priority = formPriority
+                                ) else it
+                            }
+                        }
+                        saveAndSchedule(updatedList)
+                        status = "Scheduled reminder for $cleanTime"
+                        showEditor = false
+                    },
+                    enabled = formTitle.isNotBlank()
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showEditor = false }) { Text("Cancel") } }
+        )
     }
 }
 
