@@ -103,7 +103,6 @@ const viewMeta = {
   brain: ['Personal Brain', 'Conversational AI, Memory Explorer, Preferences & Knowledge Graph'],
   vault: ['My Vault', 'Manage private documents, categories, backups & version recovery'],
   apps: ['Applications', 'Connected AURA applications sharing one permission-controlled Brain'],
-  inspector: ['Database Inspector (DBMS Demo)', 'Inspect isolated user Brain SQLite schemas, records & live executed SQL'],
   oop: ['OOP Architecture (Presentation)', 'C++17 Abstraction, Inheritance, Polymorphism, Encapsulation, RAII & Composition'],
   settings: ['AI Settings', 'External AI provider configuration (AES-256-GCM encrypted)'],
   account: ['Account & Security', 'Ownership verification, export & explicit Brain deletion'],
@@ -124,7 +123,6 @@ async function switchView(name) {
   else if (name === 'brain') await Promise.all([loadMemories(), loadPreferences(), loadRelationships()]);
   else if (name === 'vault') await Promise.all([loadDocuments(), loadVersions()]);
   else if (name === 'apps') await Promise.all([loadApps(), loadAppRecords()]);
-  else if (name === 'inspector') await loadInspector();
   else if (name === 'oop') loadOopView();
   else if (name === 'settings') await loadAiSettings();
   else if (name === 'account') await loadAccount();
@@ -154,14 +152,11 @@ async function loadHome() {
     api('/api/brain/timeline?limit=8'),
     api('/api/apps'),
   ]);
-  const kb = (sum.db_size_bytes / 1024).toFixed(1);
-  $('badge-db-size').textContent = `brain.db: ${kb} KB`;
   $('home-stats').innerHTML = [
     ['Memories', sum.counts.memories],
     ['Preferences', sum.counts.preferences],
     ['Documents', sum.counts.documents],
     ['App Records', sum.counts.application_records],
-    ['SQLite DB Size', `${kb} KB`],
   ].map(([k, v]) => `<div class="stat-box"><div class="muted">${k}</div><div class="stat-val">${v}</div></div>`).join('');
 
   $('home-timeline').innerHTML = (tl.timeline || []).map((e) => `
@@ -774,94 +769,6 @@ $('btn-diary-manual').onclick = async () => {
     await loadAppRecords();
   } catch (err) { toast(err.message, true); }
 };
-
-// Database Inspector (DBMS Demonstration Mode)
-$('btn-refresh-inspector').onclick = loadInspector;
-$('btn-refresh-activity').onclick = () => loadInspectorActivity(state.inspectedBrainId);
-
-async function loadInspector() {
-  if (state.user?.role === 'admin') {
-    $('inspector-admin-panel').classList.remove('hidden');
-    const brains = await api('/api/inspector/brains');
-    $('inspector-brains-list').innerHTML = `
-      <table>
-        <thead><tr><th>Brain ID</th><th>Owner</th><th>Directory</th><th>DB Size</th><th>Memories</th><th>Action</th></tr></thead>
-        <tbody>
-          ${(brains.brains || []).map((b) => `
-            <tr>
-              <td><code>${escapeHtml(b.brain_id)}</code></td>
-              <td>${escapeHtml(b.profile?.display_name || '--')} (${escapeHtml(b.profile?.owner_user_id || '--')})</td>
-              <td><code>${escapeHtml(b.directory)}</code></td>
-              <td>${b.db_size_bytes} B</td>
-              <td>${b.memory_count ?? 0}</td>
-              <td><button class="btn-secondary" onclick="inspectBrain('${escapeHtml(b.brain_id)}')">Inspect</button></td>
-            </tr>
-          `).join('')}
-        </tbody>
-      </table>
-    `;
-  } else {
-    $('inspector-admin-panel').classList.add('hidden');
-  }
-  await inspectBrain(state.inspectedBrainId || state.brain.brain_id);
-}
-
-window.inspectBrain = async (brainId) => {
-  state.inspectedBrainId = brainId;
-  $('inspector-active-brain').textContent = brainId;
-  const prefix = state.user?.role === 'admin' ? `/api/inspector/brains/${brainId}` : '/api/inspector/my-brain';
-  const tdata = await api(`${prefix}/tables`);
-  $('inspector-tables-list').innerHTML = (tdata.tables || []).map((t) => `
-    <div class="record-item">
-      <div class="record-head">
-        <strong>${escapeHtml(t.name)}</strong>
-        <button class="btn-secondary" onclick="inspectTable('${escapeHtml(t.name)}')">${t.row_count} rows &rarr;</button>
-      </div>
-      <div class="muted" style="font-size:0.78rem;">
-        Cols: ${t.columns.map((c) => `${c.name}${c.pk ? '(PK)' : ''}`).join(', ')}
-        ${t.foreign_keys.length ? ' | FKs: ' + t.foreign_keys.map((f) => `${f.from}->${f.table}`).join(', ') : ''}
-      </div>
-    </div>
-  `).join('');
-  await loadInspectorActivity(brainId);
-};
-
-window.inspectTable = async (tableName) => {
-  const brainId = state.inspectedBrainId || state.brain.brain_id;
-  const prefix = state.user?.role === 'admin' ? `/api/inspector/brains/${brainId}` : '/api/inspector/my-brain';
-  const data = await api(`${prefix}/tables/${tableName}`);
-  $('inspector-table-title').textContent = `Table: ${tableName} (${data.total_rows} rows)`;
-  $('inspector-schema-meta').textContent = data.columns.map((c) => `${c.name}:${c.type}${c.pk ? '[PK]' : ''}`).join('  |  ');
-  if (!data.rows || data.rows.length === 0) {
-    $('inspector-table-rows').innerHTML = '<div class="muted">Table is empty.</div>';
-    return;
-  }
-  const cols = data.columns.map((c) => c.name);
-  $('inspector-table-rows').innerHTML = `
-    <table>
-      <thead><tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>
-      <tbody>
-        ${data.rows.map((r) => `<tr>${cols.map((c) => `<td>${escapeHtml(r[c])}</td>`).join('')}</tr>`).join('')}
-      </tbody>
-    </table>
-  `;
-};
-
-async function loadInspectorActivity(brainId) {
-  const prefix = state.user?.role === 'admin' ? `/api/inspector/brains/${brainId}` : '/api/inspector/my-brain';
-  const data = await api(`${prefix}/activity`);
-  $('inspector-activity-list').innerHTML = (data.ai_operations || []).map((op) => `
-    <div class="record-item">
-      <div class="record-head">
-        <strong>#${op.id} ${escapeHtml(op.operation_type)} &bull; ${escapeHtml(op.target_table)} (rec: ${escapeHtml(op.target_record_id || '-')})</strong>
-        <span class="pill">${escapeHtml(op.verification_status)} (${op.affected_rows} rows)</span>
-      </div>
-      <div class="muted">Request: "${escapeHtml(op.user_request)}" &bull; Tool: <code>${escapeHtml(op.tool_name)}</code></div>
-      <div class="sql-block">${escapeHtml(op.executed_sql)}</div>
-      <div class="muted" style="font-size:0.78rem;">Verification: ${escapeHtml(op.verification_detail)} | ${escapeHtml(op.created_at)}</div>
-    </div>
-  `).join('') || '<div class="muted">No AI/SQL operations recorded yet.</div>';
-}
 
 // Settings & Account
 const providerDefaults = {

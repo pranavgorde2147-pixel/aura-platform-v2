@@ -60,7 +60,6 @@
         <button class="nav-btn" data-view="brain">Personal Brain</button>
         <button class="nav-btn" data-view="vault">My Vault</button>
         <button class="nav-btn" data-view="apps">Applications</button>
-        <button class="nav-btn" data-view="inspector">Database Inspector</button>
         <button class="nav-btn" data-view="oop">OOP Architecture</button>
         <button class="nav-btn" data-view="settings">AI Settings</button>
         <button class="nav-btn" data-view="account">Account &amp; Security</button>
@@ -79,7 +78,7 @@
         </div>
         <div class="topbar-badges">
           <span id="badge-ai-identity" class="pill">AI: --</span>
-          <span id="badge-db-size" class="pill">DB: --</span>
+          <span class="pill">OOP: C++17</span>
         </div>
       </header>
 
@@ -327,41 +326,6 @@
         <div class="card">
           <h3>All Application Structured Records</h3>
           <div id="app-records-list" class="record-list"></div>
-        </div>
-      </section>
-
-      <!-- DATABASE INSPECTOR VIEW -->
-      <section id="view-inspector" class="view">
-        <div id="inspector-admin-panel" class="card hidden">
-          <div class="card-header-row">
-            <h3>A. User Database Explorer (Admin View)</h3>
-            <button id="btn-refresh-inspector" class="btn-secondary" type="button">Refresh Explorer</button>
-          </div>
-          <div id="inspector-brains-list" class="table-scroll"></div>
-        </div>
-
-        <div class="two-col">
-          <div class="card">
-            <div class="card-header-row">
-              <h3>B. SQLite Table Explorer</h3>
-              <span id="inspector-active-brain" class="pill subtle">--</span>
-            </div>
-            <div id="inspector-tables-list" class="record-list"></div>
-          </div>
-          <div class="card">
-            <h3 id="inspector-table-title">Select a table to inspect schema &amp; rows</h3>
-            <div id="inspector-schema-meta" class="muted"></div>
-            <div id="inspector-table-rows" class="table-scroll"></div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header-row">
-            <h3>C &amp; D. AI Database Activity &amp; Executed SQL Demonstration</h3>
-            <button id="btn-refresh-activity" class="btn-secondary" type="button">Refresh SQL Log</button>
-          </div>
-          <p class="muted">Shows real executed SQL operations, affected rows, before/after snapshots, and verification status.</p>
-          <div id="inspector-activity-list" class="record-list"></div>
         </div>
       </section>
 
