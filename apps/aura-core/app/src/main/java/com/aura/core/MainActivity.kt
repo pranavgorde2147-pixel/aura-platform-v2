@@ -40,7 +40,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,6 +99,39 @@ fun AuraCoreApp(api: AuraApiClient) {
         ChatGptMainShell(api) {
             api.logout()
             loggedIn = false
+        }
+    }
+}
+
+fun formatMarkdownToAnnotated(raw: String): AnnotatedString {
+    val normalized = raw
+        .replace(Regex("(?m)^[-*]\\s+"), "• ")
+        .replace(Regex("(?m)^#{1,3}\\s+"), "")
+    return buildAnnotatedString {
+        var i = 0
+        while (i < normalized.length) {
+            if (normalized.startsWith("**", i)) {
+                val end = normalized.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    pushStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Color.White))
+                    append(normalized.substring(i + 2, end))
+                    pop()
+                    i = end + 2
+                    continue
+                }
+            }
+            if (normalized[i] == '`') {
+                val end = normalized.indexOf('`', i + 1)
+                if (end > i + 1) {
+                    pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = AuraColors.Mint, background = AuraColors.SurfaceAlt))
+                    append(normalized.substring(i + 1, end))
+                    pop()
+                    i = end + 1
+                    continue
+                }
+            }
+            append(normalized[i])
+            i++
         }
     }
 }
@@ -764,9 +800,9 @@ fun ChatGptChatScreen(
                 Spacer(Modifier.height(22.dp))
 
                 val suggestions = listOf(
+                    "Give me my morning briefing across all apps" to Icons.Default.AutoAwesome,
                     "What is my Aadhaar number?" to Icons.Default.Badge,
                     "Summarize my day from Daily Diary" to Icons.Default.Book,
-                    "Check tomorrow's schedule & tasks" to Icons.Default.Event,
                     "How is my sleep & health today?" to Icons.Default.FavoriteBorder
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -829,7 +865,7 @@ fun ChatGptChatScreen(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    msg.text,
+                                    formatMarkdownToAnnotated(msg.text),
                                     color = AuraColors.Text,
                                     fontSize = 15.sp,
                                     lineHeight = 22.sp
@@ -847,6 +883,17 @@ fun ChatGptChatScreen(
                                             .size(15.dp)
                                             .clickable { clipboard.setText(AnnotatedString(msg.text)) }
                                     )
+                                    val lastUserPrompt = thread.messages.lastOrNull { it.isUser }?.text
+                                    if (!lastUserPrompt.isNullOrBlank() && msg == thread.messages.lastOrNull() && !sending) {
+                                        Icon(
+                                            Icons.Default.Refresh,
+                                            contentDescription = "Regenerate",
+                                            tint = AuraColors.Muted,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable { sendMessage(lastUserPrompt) }
+                                        )
+                                    }
                                 }
                                 if (!msg.confirmToken.isNullOrBlank()) {
                                     Spacer(Modifier.height(8.dp))

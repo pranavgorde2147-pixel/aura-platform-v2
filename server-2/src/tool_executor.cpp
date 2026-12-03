@@ -546,6 +546,108 @@ ToolExecutionResult ToolExecutor::execute(const std::string& user_id,
     return res;
   }
 
+  if (tool_name == "get_ecosystem_overview") {
+    auto sum = brain_.get("/internal/brains/" + brain_id + "/summary", user_id);
+    auto recs = brain_.get("/internal/brains/" + brain_id + "/app-records", user_id);
+    auto tl = brain_.get("/internal/brains/" + brain_id + "/timeline?limit=15", user_id);
+    res.ok = true;
+    res.output = {
+        {"summary", sum.ok() ? sum.json_or_empty().value("data", nlohmann::json::object()) : nlohmann::json::object()},
+        {"app_records", recs.ok() ? recs.json_or_empty().value("data", nlohmann::json::object()) : nlohmann::json::object()},
+        {"timeline", tl.ok() ? tl.json_or_empty().value("data", nlohmann::json::object()) : nlohmann::json::object()},
+    };
+    return res;
+  }
+
+  if (tool_name == "create_cross_app_reminder") {
+    std::string title = args.value("title", "");
+    std::string due_date = args.value("due_date", "");
+    std::string start_time = args.value("start_time", "09:00");
+    std::string priority = args.value("priority", "high");
+    std::string details = args.value("details", "");
+    nlohmann::json payload = {
+        {"due_date", due_date},
+        {"record_date", due_date},
+        {"start_time", start_time},
+        {"priority", priority},
+        {"status", "scheduled"},
+        {"details", details},
+        {"content", details.empty() ? (title + " at " + start_time) : details},
+    };
+    auto r1 = brain_.post_json("/internal/brains/" + brain_id + "/app-records", user_id,
+                               {{"app_id", "aura_calendar"}, {"record_type", "event"}, {"category", "Calendar"}, {"title", title}, {"payload", payload}});
+    auto r2 = brain_.post_json("/internal/brains/" + brain_id + "/app-records", user_id,
+                               {{"app_id", "aura_tasks"}, {"record_type", "task"}, {"category", "Tasks"}, {"title", start_time + " • " + title}, {"payload", payload}});
+    auto r3 = brain_.post_json("/internal/brains/" + brain_id + "/app-records", user_id,
+                               {{"app_id", "aura_notifications"}, {"record_type", "alert"}, {"category", "General"}, {"title", title}, {"payload", payload}});
+    res.ok = r1.ok() || r2.ok() || r3.ok();
+    res.output = {{"calendar_ok", r1.ok()}, {"tasks_ok", r2.ok()}, {"notifications_ok", r3.ok()}, {"due_date", due_date}, {"start_time", start_time}};
+    if (!res.ok) {
+      res.error_code = "REMINDER_FAILED";
+      res.error_message = "Could not create cross-app reminder";
+    }
+    return res;
+  }
+
+  if (tool_name == "bulk_delete_vault") {
+    std::string scope = args.value("scope", "all");
+    std::string app_filter = args.value("app_id", "");
+    bool confirmed = harness_mode || args.value("confirmed", false);
+    if (!confirmed) {
+      std::string token = create_confirmation(user_id, brain_id, tool_name, args, {{"scope", scope}, {"app_id", app_filter}}, user_request);
+      res.confirmation_required = true;
+      res.pending_confirmation = {
+          {"confirmation_token", token},
+          {"action", "bulk_delete_vault"},
+          {"target_table", scope},
+          {"message", "Please confirm bulk deleting '" + scope + "' from your Brain vault."},
+      };
+      res.output = {{"status", "CONFIRMATION_REQUIRED"}, {"pending_confirmation", res.pending_confirmation}};
+      return res;
+    }
+
+    int deleted_count = 0;
+    if (scope == "memories" || scope == "all") {
+      auto r = brain_.get("/internal/brains/" + brain_id + "/memories?limit=200", user_id);
+      if (r.ok()) {
+        for (const auto& m : r.json_or_empty()["data"].value("memories", nlohmann::json::array())) {
+          long long id = m.value("id", 0LL);
+          if (id > 0 && brain_.del("/internal/brains/" + brain_id + "/memories/" + std::to_string(id), user_id).ok()) deleted_count++;
+        }
+      }
+    }
+    if (scope == "preferences" || scope == "all") {
+      auto r = brain_.get("/internal/brains/" + brain_id + "/preferences", user_id);
+      if (r.ok()) {
+        for (const auto& p : r.json_or_empty()["data"].value("preferences", nlohmann::json::array())) {
+          std::string key = p.value("preference_key", "");
+          if (!key.empty() && brain_.del("/internal/brains/" + brain_id + "/preferences/" + url_encode(key), user_id).ok()) deleted_count++;
+        }
+      }
+    }
+    if (scope == "documents" || scope == "all") {
+      auto r = brain_.get("/internal/brains/" + brain_id + "/documents", user_id);
+      if (r.ok()) {
+        for (const auto& d : r.json_or_empty()["data"].value("documents", nlohmann::json::array())) {
+          long long id = d.value("id", 0LL);
+          if (id > 0 && brain_.del("/internal/brains/" + brain_id + "/documents/" + std::to_string(id), user_id).ok()) deleted_count++;
+        }
+      }
+    }
+    if (scope == "app_records" || scope == "all") {
+      auto r = brain_.get("/internal/brains/" + brain_id + "/app-records?app_id=" + url_encode(app_filter), user_id);
+      if (r.ok()) {
+        for (const auto& rec : r.json_or_empty()["data"].value("records", nlohmann::json::array())) {
+          long long id = rec.value("id", 0LL);
+          if (id > 0 && brain_.del("/internal/brains/" + brain_id + "/app-records/" + std::to_string(id), user_id).ok()) deleted_count++;
+        }
+      }
+    }
+    res.ok = true;
+    res.output = {{"scope", scope}, {"deleted_count", deleted_count}};
+    return res;
+  }
+
   res.error_code = "UNKNOWN_TOOL";
   res.error_message = "Tool '" + tool_name + "' is not authorized";
   log_select_or_failure(user_id, brain_id, user_request, tool_name, "SELECT", "memories", "",

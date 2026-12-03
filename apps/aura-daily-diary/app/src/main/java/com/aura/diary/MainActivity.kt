@@ -362,8 +362,11 @@ fun DiaryMainShell(client: DiaryClient, onLogout: () -> Unit) {
     fun refreshRecords() {
         scope.launch {
             runCatching {
-                val res = client.request("GET", "/api/apps/records?app_id=aura_daily_diary")
-                records = client.parseArray(res, "records")
+                val res1 = client.request("GET", "/api/apps/records?app_id=aura_diary")
+                val res2 = runCatching { client.request("GET", "/api/apps/records?app_id=aura_daily_diary") }.getOrNull()
+                val combined = (client.parseArray(res1, "records") + (res2?.let { client.parseArray(it, "records") } ?: emptyList()))
+                    .distinctBy { it.get("id")?.asString ?: it.toString() }
+                records = combined
             }
         }
     }

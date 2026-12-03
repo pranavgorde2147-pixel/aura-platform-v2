@@ -939,8 +939,8 @@ suspend fun syncAllAppsToTasks(client: HubClient, context: Context): List<HubTas
         }
     }
 
-    // 2. Pull Daily Diary & Study events (e.g. "Tomorrow is DBMS exam")
-    listOf("aura_daily_diary", "aura_study", "aura_notification_hub", "aura_travel").forEach { app ->
+    // 2. Pull Daily Diary, Study, Tasks, Calendar & Travel events (e.g. "Tomorrow is DBMS exam")
+    listOf("aura_diary", "aura_daily_diary", "aura_study", "aura_tasks", "aura_calendar", "aura_notifications", "aura_notification_hub", "aura_travel").forEach { app ->
         runCatching {
             val res = client.request("GET", "/api/apps/records?app_id=$app")
             client.parseArray(res, "records").forEach { r ->
