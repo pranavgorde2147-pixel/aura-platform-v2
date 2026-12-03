@@ -6,9 +6,38 @@
 #include "aura/validator.hpp"
 #include "server2/ai_provider.hpp"
 
+#include <ctime>
+
 namespace aura::server2 {
 
 namespace {
+std::string current_ist_timestamp() {
+  std::time_t t = std::time(nullptr) + 19800;  // UTC+05:30 (IST)
+  std::tm tm_ist{};
+  gmtime_r(&t, &tm_ist);
+  char buf[48];
+  std::strftime(buf, sizeof(buf), "%Y-%m-%d %I:%M:%S %p IST (+05:30)", &tm_ist);
+  return std::string(buf);
+}
+
+std::string current_ist_date() {
+  std::time_t t = std::time(nullptr) + 19800;
+  std::tm tm_ist{};
+  gmtime_r(&t, &tm_ist);
+  char buf[16];
+  std::strftime(buf, sizeof(buf), "%Y-%m-%d", &tm_ist);
+  return std::string(buf);
+}
+
+std::string current_ist_hhmm() {
+  std::time_t t = std::time(nullptr) + 19800;
+  std::tm tm_ist{};
+  gmtime_r(&t, &tm_ist);
+  char buf[8];
+  std::strftime(buf, sizeof(buf), "%H:%M", &tm_ist);
+  return std::string(buf);
+}
+
 nlohmann::json parse_body(const httplib::Request& req) {
   if (req.body.empty()) return nlohmann::json::object();
   auto j = nlohmann::json::parse(req.body, nullptr, false);
@@ -161,12 +190,12 @@ void Server2App::setup_routes() {
     // Construct real Personal Brain context from Server 3 (SpecialVault ONLY for AURA Core / Home)
     bool include_special = (source_app == "aura_core" || source_app == "aura_home");
     auto brain_ctx = brain_client_.build_brain_context(brain_id, user_id, user_message, include_special);
-    std::string local_time = body.value("local_time", Logger::current_iso_timestamp());
+    std::string local_time = body.value("local_time", current_ist_timestamp());
     std::string sys_prompt =
         "You are AURA, the user's Personal AI Identity operating across all connected AURA apps "
         "(Daily Diary, Study, Tasks, Calendar, Notification Hub, Health, Travel, Meetings, Finance, Knowledge) "
         "on their isolated Personal Brain (" +
-        brain_id + "). User's current time: " + local_time + ".\n"
+        brain_id + "). User's current local time (India Standard Time, IST): " + local_time + ".\n"
         "RULES:\n"
         "1. Never invent or fabricate personal memories, documents, or preferences.\n"
         "2. Distinguish confirmed facts vs inferred observations.\n"
@@ -355,7 +384,7 @@ void Server2App::setup_routes() {
       res.set_content(make_error("EMPTY_CONTENT", "content or chunks is required").dump(), "application/json");
       return;
     }
-    std::string target_date = body.value("date", Logger::current_iso_timestamp().substr(0, 10));
+    std::string target_date = body.value("date", current_ist_date());
     std::string hour_slot = body.value("hour_slot", "");
 
     nlohmann::json prov_json = body.value("provider_config", nlohmann::json::object());
@@ -388,11 +417,11 @@ void Server2App::setup_routes() {
       return;
     }
 
-    std::string today = Logger::current_iso_timestamp().substr(0, 10);
+    std::string today = current_ist_date();
     std::string slot_info = hour_slot.empty() ? "current hour" : hour_slot;
-    std::string start_hh = hour_slot.size() >= 5 ? hour_slot.substr(0, 5) : Logger::current_iso_timestamp().substr(11, 5);
+    std::string start_hh = hour_slot.size() >= 5 ? hour_slot.substr(0, 5) : current_ist_hhmm();
     std::string sys_prompt =
-        "You are AURA's Autonomous Cross-App Brain Extractor for source app '" + source_app + "'. Today's date (UTC): " + today + ". Entry date: " + target_date + ", Hour slot: " + slot_info + ".\n"
+        "You are AURA's Autonomous Cross-App Brain Extractor for source app '" + source_app + "'. Today's date (IST): " + today + ". Entry date: " + target_date + ", Hour slot: " + slot_info + ".\n"
         "Analyze the incoming 1-hour transcribed conversation / diary text and AUTOMATICALLY persist structured items using tools:\n"
         "1. ALWAYS call `create_app_record` with app_id='aura_diary', record_type='hourly_entry', category='Diary', title='Diary (" + slot_info + "): <short topic>', and payload={due_date:'" + target_date + "', start_time:'" + start_hh + "', hour_slot:'" + slot_info + "', summary:'<concise summary>', key_points:['point 1','point 2'], status:'logged'}.\n"
         "2. Call `create_memory` to store a concise episodic/long_term summary.\n"
@@ -482,9 +511,9 @@ void Server2App::setup_routes() {
     }
 
     auto brain_ctx = brain_client_.build_brain_context(brain_id, user_id, "schedule " + horizon);
-    std::string today = Logger::current_iso_timestamp().substr(0, 10);
+    std::string today = current_ist_date();
     std::string sys_prompt =
-        "You are AURA's Autonomous Schedule Architect. Today's date (UTC): " + today + ".\n"
+        "You are AURA's Autonomous Schedule Architect. Today's date (IST): " + today + ".\n"
         "Inspect the user's Brain Context (exams, assignments, meetings, preferences, goals) and frame a structured " +
         (horizon == "next_month" ? std::string("NEXT MONTH milestone & study/work schedule (4-6 key dates across the next 30 days)")
                                  : std::string("TOMORROW time-blocked daily schedule (3-5 prioritized tasks & calendar blocks)")) +
