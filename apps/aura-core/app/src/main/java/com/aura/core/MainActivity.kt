@@ -1133,6 +1133,8 @@ fun EcosystemControlScreen(api: AuraApiClient, onBack: () -> Unit) {
     var apps by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var status by remember { mutableStateOf("") }
 
+    var selectedApp by remember { mutableStateOf<JsonObject?>(null) }
+
     fun loadApps() {
         scope.launch {
             runCatching {
@@ -1144,7 +1146,25 @@ fun EcosystemControlScreen(api: AuraApiClient, onBack: () -> Unit) {
 
     LaunchedEffect(Unit) { loadApps() }
 
-    SubScreenScaffold(title = "Ecosystem & App Permissions", onBack = onBack) { padding ->
+    val activeApp = selectedApp
+    if (activeApp != null) {
+        val appId = activeApp.get("app_id")?.asString ?: ""
+        val appName = activeApp.get("display_name")?.asString ?: activeApp.get("name")?.asString ?: appId
+        val canRead = activeApp.get("can_read_brain")?.asBoolean ?: (activeApp.get("can_read")?.asString != "0")
+        val canWrite = activeApp.get("can_write_brain")?.asBoolean ?: (activeApp.get("can_write")?.asString != "0")
+        AppVaultDetailScreen(
+            api = api,
+            appId = appId,
+            appName = appName,
+            initialCanRead = canRead,
+            initialCanWrite = canWrite,
+            onPermissionsChanged = { loadApps() },
+            onBack = { selectedApp = null }
+        )
+        return
+    }
+
+    SubScreenScaffold(title = "Connected Apps & Vaults", onBack = onBack) { padding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -1152,21 +1172,40 @@ fun EcosystemControlScreen(api: AuraApiClient, onBack: () -> Unit) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            item {
+                Text(
+                    "Tap any connected app below to view, add, edit, or delete data in its vault.",
+                    color = AuraColors.Muted,
+                    fontSize = 12.sp
+                )
+            }
             if (status.isNotBlank()) item { Text(status, color = AuraColors.Mint, fontSize = 12.sp) }
             items(apps) { app ->
                 val appId = app.get("app_id")?.asString ?: ""
-                val name = app.get("display_name")?.asString ?: appId
-                val canRead = app.get("can_read_brain")?.asBoolean ?: true
-                val canWrite = app.get("can_write_brain")?.asBoolean ?: true
+                val name = app.get("display_name")?.asString ?: app.get("name")?.asString ?: appId
+                val canRead = app.get("can_read_brain")?.asBoolean ?: (app.get("can_read")?.asString != "0")
+                val canWrite = app.get("can_write_brain")?.asBoolean ?: (app.get("can_write")?.asString != "0")
                 Card(
                     colors = CardDefaults.cardColors(containerColor = AuraColors.Surface),
                     border = BorderStroke(1.dp, AuraColors.Border),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().clickable { selectedApp = app }
                 ) {
                     Column(Modifier.padding(14.dp)) {
-                        Text(name, fontWeight = FontWeight.Bold, color = AuraColors.Text)
-                        Text(appId, color = AuraColors.Muted, fontSize = 11.sp)
-                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(name, fontWeight = FontWeight.Bold, color = AuraColors.Text)
+                                Text(appId, color = AuraColors.Muted, fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { selectedApp = app }) {
+                                Text("Open Vault ->", color = AuraColors.Mint, fontSize = 12.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1213,6 +1252,216 @@ fun EcosystemControlScreen(api: AuraApiClient, onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+fun AppVaultDetailScreen(
+    api: AuraApiClient,
+    appId: String,
+    appName: String,
+    initialCanRead: Boolean,
+    initialCanWrite: Boolean,
+    onPermissionsChanged: () -> Unit,
+    onBack: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val gson = remember { Gson() }
+    var records by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("") }
+    var canRead by remember { mutableStateOf(initialCanRead) }
+    var canWrite by remember { mutableStateOf(initialCanWrite) }
+
+    var showEditor by remember { mutableStateOf(false) }
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var editTitle by remember { mutableStateOf("") }
+    var editContent by remember { mutableStateOf("") }
+
+    fun extractField(r: JsonObject, key: String): String {
+        r.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.let { if (it.isNotBlank()) return it }
+        r.getAsJsonObject("payload")?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.let { if (it.isNotBlank()) return it }
+        val pj = r.get("payload_json")
+        if (pj != null) {
+            val obj = when {
+                pj.isJsonObject -> pj.asJsonObject
+                pj.isJsonPrimitive -> runCatching { gson.fromJson(pj.asString, JsonObject::class.java) }.getOrNull()
+                else -> null
+            }
+            obj?.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.let { if (it.isNotBlank()) return it }
+        }
+        return ""
+    }
+
+    fun loadVaultRecords() {
+        loading = true
+        scope.launch {
+            runCatching {
+                val res = api.request("GET", "/api/apps/records?app_id=${Uri.encode(appId)}")
+                records = api.parseArray(res, "records")
+            }.onFailure { status = it.message ?: "Failed to load $appName vault" }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(appId) { loadVaultRecords() }
+
+    SubScreenScaffold(title = "$appName Vault", onBack = onBack) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (loading) item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+            if (status.isNotBlank()) item { Text(status, color = AuraColors.Mint, fontSize = 12.sp) }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = AuraColors.Surface),
+                    border = BorderStroke(1.dp, AuraColors.Border),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Permissions ($appId)", fontWeight = FontWeight.Bold, color = AuraColors.Text, fontSize = 14.sp)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Allow Read", color = AuraColors.Text, fontSize = 13.sp)
+                            Switch(checked = canRead, onCheckedChange = { next ->
+                                canRead = next
+                                scope.launch {
+                                    runCatching {
+                                        api.request("PUT", "/api/apps/$appId/permissions", JsonObject().apply {
+                                            addProperty("can_read_brain", next)
+                                            addProperty("can_write_brain", canWrite)
+                                        })
+                                        onPermissionsChanged()
+                                    }
+                                }
+                            })
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Allow Write", color = AuraColors.Text, fontSize = 13.sp)
+                            Switch(checked = canWrite, onCheckedChange = { next ->
+                                canWrite = next
+                                scope.launch {
+                                    runCatching {
+                                        api.request("PUT", "/api/apps/$appId/permissions", JsonObject().apply {
+                                            addProperty("can_read_brain", canRead)
+                                            addProperty("can_write_brain", next)
+                                        })
+                                        onPermissionsChanged()
+                                    }
+                                }
+                            })
+                        }
+                    }
+                }
+            }
+
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Stored Vault Records (${records.size})", fontWeight = FontWeight.SemiBold, color = AuraColors.Text)
+                    FilledTonalButton(onClick = {
+                        editingId = null
+                        editTitle = ""
+                        editContent = ""
+                        showEditor = true
+                    }) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add")
+                    }
+                }
+            }
+
+            if (records.isEmpty() && !loading) {
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = AuraColors.SurfaceAlt), shape = RoundedCornerShape(14.dp)) {
+                        Text(
+                            "No records stored in $appName's vault yet.",
+                            color = AuraColors.Muted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
+            }
+
+            items(records) { r ->
+                val id = r.get("id")?.asString ?: ""
+                val rTitle = r.get("title")?.asString ?: "Record"
+                val rContent = extractField(r, "content").ifBlank { extractField(r, "summary") }
+                val rDate = extractField(r, "record_date").ifBlank { r.get("created_at")?.asString?.take(10) ?: "" }
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = AuraColors.Surface),
+                    border = BorderStroke(1.dp, AuraColors.Border),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(rTitle, fontWeight = FontWeight.SemiBold, color = AuraColors.Text)
+                            if (rDate.isNotBlank()) Text(rDate, color = AuraColors.Mint, fontSize = 11.sp)
+                            if (rContent.isNotBlank()) Text(rContent, color = AuraColors.Muted, fontSize = 13.sp)
+                        }
+                        IconButton(onClick = {
+                            editingId = id
+                            editTitle = rTitle
+                            editContent = rContent
+                            showEditor = true
+                        }) { Icon(Icons.Default.Edit, contentDescription = "Edit", tint = AuraColors.Mint) }
+                        if (id.isNotBlank()) {
+                            IconButton(onClick = {
+                                scope.launch {
+                                    runCatching {
+                                        api.request("DELETE", "/api/apps/records/$id")
+                                        status = "Deleted record #$id"
+                                        loadVaultRecords()
+                                    }.onFailure { status = it.message ?: "Delete failed" }
+                                }
+                            }) { Icon(Icons.Default.Delete, contentDescription = "Delete", tint = AuraColors.Coral) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEditor) {
+        AlertDialog(
+            containerColor = AuraColors.Surface,
+            onDismissRequest = { showEditor = false },
+            title = { Text(if (editingId == null) "Add to $appName" else "Edit Vault Record", color = AuraColors.Text) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = editTitle, onValueChange = { editTitle = it }, label = { Text("Title") }, singleLine = true)
+                    OutlinedTextField(value = editContent, onValueChange = { editContent = it }, label = { Text("Content") }, minLines = 3)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    scope.launch {
+                        runCatching {
+                            val body = JsonObject().apply {
+                                addProperty("app_id", appId)
+                                addProperty("record_type", "core_managed")
+                                addProperty("title", editTitle.trim())
+                                addProperty("content", editContent.trim())
+                                add("payload", JsonObject().apply {
+                                    addProperty("content", editContent.trim())
+                                })
+                            }
+                            if (editingId == null) api.request("POST", "/api/apps/records", body)
+                            else api.request("PUT", "/api/apps/records/$editingId", body)
+                            showEditor = false
+                            status = "Saved to $appName vault"
+                            loadVaultRecords()
+                        }.onFailure { status = it.message ?: "Save failed" }
+                    }
+                }, enabled = editTitle.isNotBlank()) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showEditor = false }) { Text("Cancel") } }
+        )
     }
 }
 
