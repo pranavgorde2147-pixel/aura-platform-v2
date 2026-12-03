@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -81,6 +82,22 @@ class HubClient(context: Context) {
     var token: String
         get() = prefs.getString("token", "") ?: ""
         set(v) = prefs.edit().putString("token", v).apply()
+
+    var conversationId: Long
+        get() = prefs.getLong("conv_id", 0L)
+        set(v) = prefs.edit().putLong("conv_id", v).apply()
+
+    fun saveMessages(list: List<HubChatMsg>) {
+        prefs.edit().putString("chat_msgs", gson.toJson(list)).apply()
+    }
+
+    fun loadMessages(): List<HubChatMsg> {
+        val raw = prefs.getString("chat_msgs", null) ?: return emptyList()
+        return runCatching {
+            val t = object : TypeToken<List<HubChatMsg>>() {}.type
+            gson.fromJson<List<HubChatMsg>>(raw, t)
+        }.getOrNull() ?: emptyList()
+    }
 
     suspend fun request(method: String, path: String, bodyObj: Any? = null): JsonObject = withContext(Dispatchers.IO) {
         val reqBody = bodyObj?.let { gson.toJson(it).toRequestBody("application/json".toMediaType()) }
@@ -198,7 +215,11 @@ fun HubMainShell(client: HubClient, onLogout: () -> Unit) {
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var dest by remember { mutableStateOf(HubDest.CHAT) }
-    var messages by remember { mutableStateOf<List<HubChatMsg>>(emptyList()) }
+    var messages by remember { mutableStateOf(client.loadMessages()) }
+    fun updateMessages(next: List<HubChatMsg>) {
+        messages = next
+        client.saveMessages(next)
+    }
     var notifications by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
 
     fun refresh() {
@@ -221,7 +242,7 @@ fun HubMainShell(client: HubClient, onLogout: () -> Unit) {
                     Text("Notification Hub", color = HubColors.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(8.dp))
                     Spacer(Modifier.height(10.dp))
                     HubDrawerRow(Icons.Default.EditNote, "New Planner Chat", true) {
-                        messages = emptyList(); dest = HubDest.CHAT; scope.launch { drawerState.close() }
+                        client.conversationId = 0L; updateMessages(emptyList()); dest = HubDest.CHAT; scope.launch { drawerState.close() }
                     }
                     HubDrawerRow(Icons.Default.Checklist, "Alerts & Tasks (${notifications.size})") {
                         dest = HubDest.TASKS; scope.launch { drawerState.close() }
@@ -240,7 +261,7 @@ fun HubMainShell(client: HubClient, onLogout: () -> Unit) {
         when (dest) {
             HubDest.CHAT -> HubChatScreen(
                 client = client, messages = messages, taskCount = notifications.size,
-                onUpdateMessages = { messages = it },
+                onUpdateMessages = { updateMessages(it) },
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onOpenTasks = { dest = HubDest.TASKS }
             )
@@ -290,7 +311,10 @@ fun HubChatScreen(
         sending = true
         scope.launch {
             runCatching {
-                val res = client.request("POST", "/api/brain/chat", mapOf("message" to q))
+                val body = mutableMapOf<String, Any>("message" to q)
+                if (client.conversationId > 0L) body["conversation_id"] = client.conversationId
+                val res = client.request("POST", "/api/brain/chat", body)
+                res.get("conversation_id")?.asLong?.let { if (it > 0L) client.conversationId = it }
                 res.get("reply")?.asString ?: "No response."
             }.onSuccess { reply -> onUpdateMessages(next + HubChatMsg(isUser = false, text = reply)) }
                 .onFailure { err -> onUpdateMessages(next + HubChatMsg(isUser = false, text = "Error: ${err.message}")) }

@@ -92,7 +92,8 @@ data class StudyNotebook(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val sources: List<StudySource> = emptyList(),
-    val messages: List<StudyMessage> = emptyList()
+    val messages: List<StudyMessage> = emptyList(),
+    val serverConvId: Long = 0L
 )
 
 data class StudyGoal(
@@ -446,7 +447,7 @@ fun StudyMainShell(client: StudyClient, onLogout: () -> Unit) {
                 banners = banners,
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onClearChat = {
-                    updateNotebooks(notebooks.map { if (it.id == activeNb.id) it.copy(messages = emptyList()) else it })
+                    updateNotebooks(notebooks.map { if (it.id == activeNb.id) it.copy(messages = emptyList(), serverConvId = 0L) else it })
                 },
                 onUpdateNotebook = { updated ->
                     updateNotebooks(notebooks.map { if (it.id == updated.id) updated else it })
@@ -667,12 +668,15 @@ fun StudyNotebookChatScreen(
 
         scope.launch {
             runCatching {
-                val res = client.request("POST", "/api/brain/chat", mapOf("message" to sourceContext))
+                val body = mutableMapOf<String, Any>("message" to sourceContext)
+                if (withUser.serverConvId > 0L) body["conversation_id"] = withUser.serverConvId
+                val res = client.request("POST", "/api/brain/chat", body)
                 val reply = res.get("reply")?.asString ?: "No response."
                 val model = res.get("model")?.asString ?: "AURA"
-                StudyMessage(isUser = false, text = reply, meta = "${activeSources.size} sources • $model")
-            }.onSuccess { aiMsg ->
-                onUpdateNotebook(withUser.copy(messages = withUser.messages + aiMsg))
+                val convId = res.get("conversation_id")?.asLong ?: withUser.serverConvId
+                convId to StudyMessage(isUser = false, text = reply, meta = "${activeSources.size} sources • $model")
+            }.onSuccess { (convId, aiMsg) ->
+                onUpdateNotebook(withUser.copy(messages = withUser.messages + aiMsg, serverConvId = convId))
             }.onFailure { err ->
                 onUpdateNotebook(
                     withUser.copy(

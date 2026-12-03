@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,6 +91,22 @@ class HealthClient(context: Context) {
     var token: String
         get() = prefs.getString("token", "") ?: ""
         set(v) = prefs.edit().putString("token", v).apply()
+
+    var conversationId: Long
+        get() = prefs.getLong("conv_id", 0L)
+        set(v) = prefs.edit().putLong("conv_id", v).apply()
+
+    fun saveMessages(list: List<HealthChatMsg>) {
+        prefs.edit().putString("chat_msgs", gson.toJson(list)).apply()
+    }
+
+    fun loadMessages(): List<HealthChatMsg> {
+        val raw = prefs.getString("chat_msgs", null) ?: return emptyList()
+        return runCatching {
+            val t = object : TypeToken<List<HealthChatMsg>>() {}.type
+            gson.fromJson<List<HealthChatMsg>>(raw, t)
+        }.getOrNull() ?: emptyList()
+    }
 
     var waterMl: Int
         get() = prefs.getInt("water_ml", 1250)
@@ -252,7 +269,11 @@ fun HealthMainShell(client: HealthClient, onLogout: () -> Unit) {
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var dest by remember { mutableStateOf(HealthDest.CHAT) }
-    var messages by remember { mutableStateOf<List<HealthChatMsg>>(emptyList()) }
+    var messages by remember { mutableStateOf(client.loadMessages()) }
+    fun updateMessages(next: List<HealthChatMsg>) {
+        messages = next
+        client.saveMessages(next)
+    }
     var docs by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
 
     fun refreshDocs() {
@@ -275,7 +296,7 @@ fun HealthMainShell(client: HealthClient, onLogout: () -> Unit) {
                     Text("AURA Health", color = HealthColors.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(8.dp))
                     Spacer(Modifier.height(10.dp))
                     HealthDrawerRow(Icons.Default.EditNote, "New Doctor Chat", true) {
-                        messages = emptyList(); dest = HealthDest.CHAT; scope.launch { drawerState.close() }
+                        client.conversationId = 0L; updateMessages(emptyList()); dest = HealthDest.CHAT; scope.launch { drawerState.close() }
                     }
                     HealthDrawerRow(Icons.Default.FitnessCenter, "Wellness & Sleep Tracker") {
                         dest = HealthDest.WELLNESS; scope.launch { drawerState.close() }
@@ -295,7 +316,7 @@ fun HealthMainShell(client: HealthClient, onLogout: () -> Unit) {
             HealthDest.CHAT -> HealthDoctorChatScreen(
                 client = client,
                 messages = messages,
-                onUpdateMessages = { messages = it },
+                onUpdateMessages = { updateMessages(it) },
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onOpenWellness = { dest = HealthDest.WELLNESS }
             )
@@ -344,7 +365,10 @@ fun HealthDoctorChatScreen(
         sending = true
         scope.launch {
             runCatching {
-                val res = client.request("POST", "/api/brain/chat", mapOf("message" to q))
+                val body = mutableMapOf<String, Any>("message" to q)
+                if (client.conversationId > 0L) body["conversation_id"] = client.conversationId
+                val res = client.request("POST", "/api/brain/chat", body)
+                res.get("conversation_id")?.asLong?.let { if (it > 0L) client.conversationId = it }
                 res.get("reply")?.asString ?: "No response."
             }.onSuccess { reply ->
                 onUpdateMessages(next + HealthChatMsg(isUser = false, text = reply))

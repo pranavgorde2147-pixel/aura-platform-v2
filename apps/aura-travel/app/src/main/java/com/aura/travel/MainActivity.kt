@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,6 +81,22 @@ class TravelClient(context: Context) {
     var token: String
         get() = prefs.getString("token", "") ?: ""
         set(v) = prefs.edit().putString("token", v).apply()
+
+    var conversationId: Long
+        get() = prefs.getLong("conv_id", 0L)
+        set(v) = prefs.edit().putLong("conv_id", v).apply()
+
+    fun saveMessages(list: List<TravelChatMsg>) {
+        prefs.edit().putString("chat_msgs", gson.toJson(list)).apply()
+    }
+
+    fun loadMessages(): List<TravelChatMsg> {
+        val raw = prefs.getString("chat_msgs", null) ?: return emptyList()
+        return runCatching {
+            val t = object : TypeToken<List<TravelChatMsg>>() {}.type
+            gson.fromJson<List<TravelChatMsg>>(raw, t)
+        }.getOrNull() ?: emptyList()
+    }
 
     suspend fun request(method: String, path: String, bodyObj: Any? = null): JsonObject = withContext(Dispatchers.IO) {
         val reqBody = bodyObj?.let { gson.toJson(it).toRequestBody("application/json".toMediaType()) }
@@ -218,7 +235,11 @@ fun TravelMainShell(client: TravelClient, onLogout: () -> Unit) {
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var dest by remember { mutableStateOf(TravelDest.CHAT) }
-    var messages by remember { mutableStateOf<List<TravelChatMsg>>(emptyList()) }
+    var messages by remember { mutableStateOf(client.loadMessages()) }
+    fun updateMessages(next: List<TravelChatMsg>) {
+        messages = next
+        client.saveMessages(next)
+    }
     var records by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var docs by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
 
@@ -244,7 +265,7 @@ fun TravelMainShell(client: TravelClient, onLogout: () -> Unit) {
                     Text("AURA Travel", color = TravelColors.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(8.dp))
                     Spacer(Modifier.height(10.dp))
                     TravelDrawerRow(Icons.Default.EditNote, "New Trip Chat", true) {
-                        messages = emptyList(); dest = TravelDest.CHAT; scope.launch { drawerState.close() }
+                        client.conversationId = 0L; updateMessages(emptyList()); dest = TravelDest.CHAT; scope.launch { drawerState.close() }
                     }
                     TravelDrawerRow(Icons.Default.FlightTakeoff, "Trips & Preferences (${records.size})") {
                         dest = TravelDest.TRIPS; scope.launch { drawerState.close() }
@@ -263,7 +284,7 @@ fun TravelMainShell(client: TravelClient, onLogout: () -> Unit) {
         when (dest) {
             TravelDest.CHAT -> TravelChatScreen(
                 client = client, messages = messages,
-                onUpdateMessages = { messages = it },
+                onUpdateMessages = { updateMessages(it) },
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onOpenTrips = { dest = TravelDest.TRIPS }
             )
@@ -312,7 +333,10 @@ fun TravelChatScreen(
         sending = true
         scope.launch {
             runCatching {
-                val res = client.request("POST", "/api/brain/chat", mapOf("message" to q))
+                val body = mutableMapOf<String, Any>("message" to q)
+                if (client.conversationId > 0L) body["conversation_id"] = client.conversationId
+                val res = client.request("POST", "/api/brain/chat", body)
+                res.get("conversation_id")?.asLong?.let { if (it > 0L) client.conversationId = it }
                 res.get("reply")?.asString ?: "No response."
             }.onSuccess { reply -> onUpdateMessages(next + TravelChatMsg(isUser = false, text = reply)) }
                 .onFailure { err -> onUpdateMessages(next + TravelChatMsg(isUser = false, text = "Error: ${err.message}")) }

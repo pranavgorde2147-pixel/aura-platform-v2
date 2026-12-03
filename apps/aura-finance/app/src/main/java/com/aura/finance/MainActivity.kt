@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,6 +81,22 @@ class FinanceClient(context: Context) {
     var token: String
         get() = prefs.getString("token", "") ?: ""
         set(v) = prefs.edit().putString("token", v).apply()
+
+    var conversationId: Long
+        get() = prefs.getLong("conv_id", 0L)
+        set(v) = prefs.edit().putLong("conv_id", v).apply()
+
+    fun saveMessages(list: List<FinanceChatMsg>) {
+        prefs.edit().putString("chat_msgs", gson.toJson(list)).apply()
+    }
+
+    fun loadMessages(): List<FinanceChatMsg> {
+        val raw = prefs.getString("chat_msgs", null) ?: return emptyList()
+        return runCatching {
+            val t = object : TypeToken<List<FinanceChatMsg>>() {}.type
+            gson.fromJson<List<FinanceChatMsg>>(raw, t)
+        }.getOrNull() ?: emptyList()
+    }
 
     suspend fun request(method: String, path: String, bodyObj: Any? = null): JsonObject = withContext(Dispatchers.IO) {
         val reqBody = bodyObj?.let { gson.toJson(it).toRequestBody("application/json".toMediaType()) }
@@ -218,7 +235,11 @@ fun FinanceMainShell(client: FinanceClient, onLogout: () -> Unit) {
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var dest by remember { mutableStateOf(FinanceDest.CHAT) }
-    var messages by remember { mutableStateOf<List<FinanceChatMsg>>(emptyList()) }
+    var messages by remember { mutableStateOf(client.loadMessages()) }
+    fun updateMessages(next: List<FinanceChatMsg>) {
+        messages = next
+        client.saveMessages(next)
+    }
     var records by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
     var receipts by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
 
@@ -244,7 +265,7 @@ fun FinanceMainShell(client: FinanceClient, onLogout: () -> Unit) {
                     Text("AURA Finance", color = FinanceColors.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(8.dp))
                     Spacer(Modifier.height(10.dp))
                     FinanceDrawerRow(Icons.Default.EditNote, "New Finance Chat", true) {
-                        messages = emptyList(); dest = FinanceDest.CHAT; scope.launch { drawerState.close() }
+                        client.conversationId = 0L; updateMessages(emptyList()); dest = FinanceDest.CHAT; scope.launch { drawerState.close() }
                     }
                     FinanceDrawerRow(Icons.Default.AccountBalanceWallet, "Expenses & Breakdown (${records.size})") {
                         dest = FinanceDest.EXPENSES; scope.launch { drawerState.close() }
@@ -263,7 +284,7 @@ fun FinanceMainShell(client: FinanceClient, onLogout: () -> Unit) {
         when (dest) {
             FinanceDest.CHAT -> FinanceChatScreen(
                 client = client, messages = messages,
-                onUpdateMessages = { messages = it },
+                onUpdateMessages = { updateMessages(it) },
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onOpenExpenses = { dest = FinanceDest.EXPENSES }
             )
@@ -312,7 +333,10 @@ fun FinanceChatScreen(
         sending = true
         scope.launch {
             runCatching {
-                val res = client.request("POST", "/api/brain/chat", mapOf("message" to q))
+                val body = mutableMapOf<String, Any>("message" to q)
+                if (client.conversationId > 0L) body["conversation_id"] = client.conversationId
+                val res = client.request("POST", "/api/brain/chat", body)
+                res.get("conversation_id")?.asLong?.let { if (it > 0L) client.conversationId = it }
                 res.get("reply")?.asString ?: "No response."
             }.onSuccess { reply -> onUpdateMessages(next + FinanceChatMsg(isUser = false, text = reply)) }
                 .onFailure { err -> onUpdateMessages(next + FinanceChatMsg(isUser = false, text = "Error: ${err.message}")) }

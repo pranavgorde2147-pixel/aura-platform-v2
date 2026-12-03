@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -97,6 +98,22 @@ class DiaryClient(context: Context) {
     var token: String
         get() = prefs.getString("token", "") ?: ""
         set(v) = prefs.edit().putString("token", v).apply()
+
+    var conversationId: Long
+        get() = prefs.getLong("conv_id", 0L)
+        set(v) = prefs.edit().putLong("conv_id", v).apply()
+
+    fun saveMessages(list: List<DiaryChatMsg>) {
+        prefs.edit().putString("chat_msgs", gson.toJson(list)).apply()
+    }
+
+    fun loadMessages(): List<DiaryChatMsg> {
+        val raw = prefs.getString("chat_msgs", null) ?: return emptyList()
+        return runCatching {
+            val t = object : TypeToken<List<DiaryChatMsg>>() {}.type
+            gson.fromJson<List<DiaryChatMsg>>(raw, t)
+        }.getOrNull() ?: emptyList()
+    }
 
     var localBuffer: String
         get() = prefs.getString("voice_buffer", "") ?: ""
@@ -241,7 +258,12 @@ fun DiaryMainShell(client: DiaryClient, onLogout: () -> Unit) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var dest by remember { mutableStateOf(DiaryDest.CHAT) }
     var records by remember { mutableStateOf<List<JsonObject>>(emptyList()) }
-    var messages by remember { mutableStateOf<List<DiaryChatMsg>>(emptyList()) }
+    var messages by remember { mutableStateOf(client.loadMessages()) }
+
+    fun updateMessages(next: List<DiaryChatMsg>) {
+        messages = next
+        client.saveMessages(next)
+    }
 
     fun refreshRecords() {
         scope.launch {
@@ -263,7 +285,8 @@ fun DiaryMainShell(client: DiaryClient, onLogout: () -> Unit) {
                     Text("AURA Daily Diary", color = DiaryColors.Text, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(8.dp))
                     Spacer(Modifier.height(10.dp))
                     DiaryDrawerRow(Icons.Default.EditNote, "New Diary Chat", true) {
-                        messages = emptyList()
+                        client.conversationId = 0L
+                        updateMessages(emptyList())
                         dest = DiaryDest.CHAT
                         scope.launch { drawerState.close() }
                     }
@@ -287,7 +310,7 @@ fun DiaryMainShell(client: DiaryClient, onLogout: () -> Unit) {
             DiaryDest.CHAT -> DiaryChatScreen(
                 client = client,
                 messages = messages,
-                onUpdateMessages = { messages = it },
+                onUpdateMessages = { updateMessages(it) },
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onOpenCalendar = { dest = DiaryDest.CALENDAR },
                 onOpenVoice = { dest = DiaryDest.VOICE }
@@ -347,7 +370,10 @@ fun DiaryChatScreen(
         sending = true
         scope.launch {
             runCatching {
-                val res = client.request("POST", "/api/brain/chat", mapOf("message" to q))
+                val body = mutableMapOf<String, Any>("message" to q)
+                if (client.conversationId > 0L) body["conversation_id"] = client.conversationId
+                val res = client.request("POST", "/api/brain/chat", body)
+                res.get("conversation_id")?.asLong?.let { if (it > 0L) client.conversationId = it }
                 res.get("reply")?.asString ?: "No response."
             }.onSuccess { reply ->
                 onUpdateMessages(next + DiaryChatMsg(isUser = false, text = reply))

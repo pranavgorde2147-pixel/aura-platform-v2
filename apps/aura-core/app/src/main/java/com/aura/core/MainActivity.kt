@@ -59,7 +59,8 @@ data class CoreChatThread(
     val id: String = UUID.randomUUID().toString(),
     val title: String = "New chat",
     val messages: List<CoreChatMsg> = emptyList(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val serverConvId: Long = 0L
 )
 
 enum class CoreDestination {
@@ -628,16 +629,19 @@ fun ChatGptChatScreen(
                 val res = api.request("POST", "/api/brain/chat", JsonObject().apply {
                     addProperty("message", prompt)
                     addProperty("whole_vault", wholeVaultMode)
+                    if (withUser.serverConvId > 0L) addProperty("conversation_id", withUser.serverConvId)
                 })
                 val reply = res.get("reply")?.asString ?: "No response."
                 val model = res.get("model")?.asString ?: "AURA"
                 val confirmTok = res.get("confirm_token")?.asString
-                CoreChatMsg(isUser = false, text = reply, meta = model, confirmToken = confirmTok)
-            }.onSuccess { aiMsg ->
+                val convId = res.get("conversation_id")?.asLong ?: withUser.serverConvId
+                convId to CoreChatMsg(isUser = false, text = reply, meta = model, confirmToken = confirmTok)
+            }.onSuccess { (convId, aiMsg) ->
                 onUpdateThread(
                     withUser.copy(
                         messages = withUser.messages + aiMsg,
-                        updatedAt = System.currentTimeMillis()
+                        updatedAt = System.currentTimeMillis(),
+                        serverConvId = convId
                     )
                 )
             }.onFailure { err ->
