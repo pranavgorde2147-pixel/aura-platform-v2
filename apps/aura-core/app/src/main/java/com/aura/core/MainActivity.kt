@@ -633,7 +633,8 @@ fun ChatGptChatScreen(
                 })
                 val reply = res.get("reply")?.asString ?: "No response."
                 val model = res.get("model")?.asString ?: "AURA"
-                val confirmTok = res.get("confirm_token")?.asString
+                val confirmTok = res.getAsJsonObject("pending_confirmation")?.get("confirmation_token")?.asString
+                    ?: res.get("confirmation_token")?.asString
                 val convId = res.get("conversation_id")?.asLong ?: withUser.serverConvId
                 convId to CoreChatMsg(isUser = false, text = reply, meta = model, confirmToken = confirmTok)
             }.onSuccess { (convId, aiMsg) ->
@@ -846,7 +847,7 @@ fun ChatGptChatScreen(
                                             scope.launch {
                                                 runCatching {
                                                     api.request("POST", "/api/brain/chat/confirm", JsonObject().apply {
-                                                        addProperty("confirm_token", msg.confirmToken)
+                                                        addProperty("confirmation_token", msg.confirmToken)
                                                     })
                                                     onUpdateThread(
                                                         thread.copy(

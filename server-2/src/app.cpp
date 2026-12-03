@@ -234,7 +234,7 @@ void Server2App::setup_routes() {
     nlohmann::json pending_confirmation = nlohmann::json::object();
     std::string final_reply;
 
-    for (int step = 0; step < 6; ++step) {
+    for (int step = 0; step < 3; ++step) {
       auto p_res = provider->chat(pcfg, history, schemas);
       if (!p_res.ok) {
         res.status = p_res.http_status;
@@ -439,7 +439,7 @@ void Server2App::setup_routes() {
     nlohmann::json executed_tools = nlohmann::json::array();
     std::string summary;
 
-    for (int step = 0; step < 6; ++step) {
+    for (int step = 0; step < 3; ++step) {
       auto p_res = provider->chat(pcfg, history, schemas);
       if (!p_res.ok) {
         res.status = p_res.http_status;
@@ -537,7 +537,7 @@ void Server2App::setup_routes() {
     nlohmann::json executed_tools = nlohmann::json::array();
     std::string summary;
 
-    for (int step = 0; step < 6; ++step) {
+    for (int step = 0; step < 3; ++step) {
       auto p_res = provider->chat(pcfg, history, schemas);
       if (!p_res.ok) {
         res.status = p_res.http_status;
