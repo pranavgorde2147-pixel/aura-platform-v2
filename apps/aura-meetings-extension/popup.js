@@ -1,191 +1,284 @@
+'use strict';
+
 const $ = (id) => document.getElementById(id);
-let recognition = null;
+const MEET_ORIGIN = 'https://meet.google.com/*';
+const DEFAULT_SETTINGS = { autoCapture: true, joinMuted: true, selfName: '' };
 
-async function getAuth() {
-  return new Promise((resolve) => chrome.storage.local.get(['token', 'serverUrl', 'email', 'activeSession'], resolve));
-}
+const pad = (n) => String(n).padStart(2, '0');
+const hms = (ms) => {
+  const d = new Date(ms);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+};
+const hm = (ms) => hms(ms).slice(0, 5);
+const ago = (ms) => {
+  const m = Math.round((Date.now() - ms) / 60000);
+  return m < 1 ? 'just now' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+};
 
-async function api(path, opts = {}) {
-  const { token, serverUrl } = await getAuth();
-  const base = (serverUrl || 'https://aura-server1a-core.onrender.com').replace(/\/$/, '');
-  const headers = { 'Content-Type': 'application/json', 'X-Aura-Client-App': 'aura_meetings', ...(opts.headers || {}) };
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  const res = await fetch(base + path, { ...opts, headers });
-  const json = await res.json().catch(() => ({ ok: false, error: { message: `HTTP ${res.status}` } }));
-  if (!res.ok || !json.ok) throw new Error(json?.error?.message || `Error ${res.status}`);
-  return json.data;
-}
-
-function renderSession(session) {
-  if (session?.recording) {
-    $('btn-start-meet').classList.add('hidden');
-    $('btn-stop-sync').classList.remove('hidden');
-    $('meet-title').value = session.title || '';
-    $('status-sub').textContent = `Listening: ${session.title || 'Active Meeting'}`;
-  } else {
-    $('btn-start-meet').classList.remove('hidden');
-    $('btn-stop-sync').classList.add('hidden');
-    $('status-sub').textContent = 'Autonomous Meeting Listener & Briefer';
+// Build DOM nodes safely: transcript text comes from other meeting participants.
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') node.className = v;
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
   }
-  const lines = session?.lines || [];
-  $('live-transcript').textContent = lines.length ? lines.join('\n') : 'No active meeting lines yet.';
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return node;
 }
 
-async function init() {
-  const { token, serverUrl, email, activeSession } = await getAuth();
-  if (serverUrl) $('srv-url').value = serverUrl;
-  if (token) {
-    $('auth-box').classList.add('hidden');
-    $('main-box').classList.remove('hidden');
-    $('user-label').textContent = email || 'Connected';
-    renderSession(activeSession);
-    loadMeetings();
+async function bg(msg) {
+  const res = await chrome.runtime.sendMessage(msg);
+  if (!res || !res.ok) throw new Error((res && res.error) || 'No response from the extension');
+  return res;
+}
+
+function showErr(id, message) {
+  $(id).textContent = message;
+  $(id).classList.toggle('hidden', !message);
+}
+
+// ---------- rendering ----------
+async function render() {
+  const s = await chrome.storage.local.get(['auth', 'settings', 'sessions', 'outbox', 'history']);
+  const auth = s.auth || {};
+  const signedIn = !!auth.token;
+  $('auth-box').classList.toggle('hidden', signedIn && !auth.expired);
+  $('main-box').classList.toggle('hidden', !signedIn || !!auth.expired);
+  if (auth.serverUrl) $('srv-url').value = auth.serverUrl;
+  if (auth.user && auth.user.email && !$('login-email').value) $('login-email').value = auth.user.email;
+  if (auth.expired) showErr('auth-err', 'Your session expired. Sign in again to sync waiting transcripts.');
+  if (!signedIn || auth.expired) return;
+
+  $('srv-label').textContent = auth.serverUrl || '';
+  $('user-label').textContent = (auth.user && (auth.user.full_name || auth.user.email)) || '';
+
+  const settings = { ...DEFAULT_SETTINGS, ...(s.settings || {}) };
+  $('set-auto').checked = settings.autoCapture;
+  $('set-muted').checked = settings.joinMuted;
+  if (document.activeElement !== $('set-name')) {
+    $('set-name').value = settings.selfName;
+    $('set-name').placeholder = (auth.user && auth.user.full_name) || 'Your name';
+  }
+
+  renderLive(Object.values(s.sessions || {}));
+  renderQueue(s.outbox || []);
+  renderHistory(s.history || []);
+}
+
+function renderLive(sessions) {
+  const box = $('live-list');
+  box.replaceChildren();
+  $('status-sub').textContent = sessions.length
+    ? `Transcribing ${sessions.length} meeting${sessions.length > 1 ? 's' : ''}`
+    : 'Google Meet → Daily Diary → Brain';
+  for (const sess of sessions) {
+    const recent = sess.lines.slice(-12);
+    const lines = recent.length
+      ? recent.map((l) => el('div', {}, el('span', { class: 'ln-time' }, hms(l.t)), ' ', el('span', { class: 'ln-who' }, l.speaker), ': ', l.text))
+      : [el('span', { class: 'sub' }, 'Waiting for someone to speak… (captions must be on)')];
+    const transcript = el('div', { class: 'transcript' }, lines);
+    box.append(
+      el('div', { class: 'card live' },
+        el('div', { class: 'live-head' },
+          el('div', {},
+            el('div', { class: 'live-title' }, el('span', { class: 'dot' }), sess.title),
+            el('div', { class: 'sub' },
+              `Since ${hm(sess.startedAt)} · ${sess.totalLines} lines · ${sess.speakers.length} speaker${sess.speakers.length === 1 ? '' : 's'}`,
+              sess.part > 1 ? ` · part ${sess.part}` : '')),
+          el('button', {
+            class: 'btn-accent',
+            onclick: async (e) => {
+              e.target.disabled = true;
+              e.target.textContent = 'Sending…';
+              await bg({ type: 'END_SESSION', tabId: sess.tabId }).catch(() => {});
+            },
+          }, 'End & send to Diary')),
+        transcript));
+    transcript.scrollTop = transcript.scrollHeight;
   }
 }
 
+function renderQueue(outbox) {
+  $('queue-box').classList.toggle('hidden', !outbox.length);
+  if (!outbox.length) return;
+  $('queue-title').textContent = `${outbox.length} meeting${outbox.length > 1 ? 's' : ''} waiting to sync`;
+  $('queue-list').replaceChildren(...outbox.map((j) =>
+    el('div', { class: 'q-item' },
+      el('div', {}, el('strong', {}, j.title), ` · ${j.date} ${hm(j.start)}-${hm(j.end)} · ${j.lines.length} lines`),
+      el('div', { class: 'sub' }, j.stage === 'transcript' ? 'Next: save transcript to Brain' : 'Transcript saved ✓ · Next: Daily Diary summary'),
+      j.error ? el('div', { class: 'q-err' }, j.error) : null)));
+}
+
+function renderHistory(history) {
+  const list = $('history-list');
+  if (!history.length) {
+    list.replaceChildren(el('div', { class: 'sub' }, 'Nothing yet. Meetings appear here once the Daily Diary has summarised them.'));
+    return;
+  }
+  list.replaceChildren(...history.map((h) =>
+    el('div', { class: 'item' },
+      el('strong', {}, h.title, h.part > 1 ? ` (part ${h.part})` : ''),
+      el('div', { class: 'sub' }, `${h.date} ${h.slot} · ${h.lineCount} lines · ${h.participants.join(', ')}`),
+      h.summary ? el('div', { class: 'summary' }, h.summary) : null,
+      el('div', { class: 'sub' }, `Saved to Brain ${ago(h.syncedAt)} ago · ${h.savedItems} item${h.savedItems === 1 ? '' : 's'} created`))));
+}
+
+async function loadBrainTranscripts() {
+  const list = $('brain-list');
+  list.replaceChildren(el('div', { class: 'sub' }, 'Loading…'));
+  try {
+    const { data } = await bg({ type: 'API', path: '/api/apps/records?app_id=aura_meetings' });
+    const recs = (data.records || []).filter((r) => r.record_type === 'transcript');
+    if (!recs.length) {
+      list.replaceChildren(el('div', { class: 'sub' }, 'No transcripts stored yet.'));
+      return;
+    }
+    list.replaceChildren(...recs.map((r) => {
+      let p = {};
+      try { p = JSON.parse(r.payload_json || '{}'); } catch { /* keep empty */ }
+      const lines = (p.transcript || []).map((l) => el('div', {}, el('span', { class: 'ln-time' }, l.time), ' ', el('span', { class: 'ln-who' }, l.speaker), ': ', l.text));
+      const body = el('div', { class: 'transcript hidden' }, lines);
+      return el('div', { class: 'item' },
+        el('strong', {}, p.meeting_title || r.title),
+        el('div', { class: 'sub' }, `${p.due_date || ''} ${p.hour_slot || ''} · ${(p.participants || []).join(', ')}`),
+        el('button', { class: 'link', onclick: () => body.classList.toggle('hidden') }, `Show transcript (${p.line_count || lines.length} lines)`),
+        body);
+    }));
+  } catch (e) {
+    list.replaceChildren(el('div', { class: 'err' }, e.message));
+  }
+}
+
+// ---------- current tab ----------
+async function checkCurrentTab() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  if (!tab || !/^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}/i.test(tab.url || '')) return;
+  const status = await chrome.tabs.sendMessage(tab.id, { type: 'GET_STATUS' }).catch(() => null);
+  if (!status || status.capturing) return;
+  const btn = $('btn-this-tab');
+  btn.classList.remove('hidden');
+  btn.onclick = async () => {
+    const r = await chrome.tabs.sendMessage(tab.id, { type: 'START_CAPTURE' }).catch(() => null);
+    btn.textContent = r && r.inCall ? 'Transcribing this meeting ✓' : 'Will start transcribing when you join the call';
+    btn.disabled = true;
+  };
+}
+
+async function checkPermissions() {
+  const ok = await chrome.permissions.contains({ origins: [MEET_ORIGIN] }).catch(() => true);
+  $('perm-banner').classList.toggle('hidden', ok);
+}
+
+// ---------- actions ----------
 $('btn-login').onclick = async () => {
-  $('auth-err').classList.add('hidden');
-  const serverUrl = $('srv-url').value.trim().replace(/\/$/, '');
+  showErr('auth-err', '');
+  let url;
+  try {
+    url = new URL($('srv-url').value.trim());
+  } catch {
+    showErr('auth-err', 'Enter a valid server URL, e.g. http://127.0.0.1:10000');
+    return;
+  }
+  const serverUrl = url.origin;
+  // Must run first, inside the click, to count as a user gesture. Already-granted
+  // origins (localhost, the Render URL, Meet) return immediately without a prompt.
+  // Match patterns cannot carry a port; a port-less pattern covers every port.
+  await chrome.permissions.request({ origins: [`${url.protocol}//${url.hostname}/*`, MEET_ORIGIN] }).catch(() => false);
+
   const email = $('login-email').value.trim();
   const password = $('login-pass').value;
-  try {
-    await chrome.storage.local.set({ serverUrl });
-    const data = await api('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ email, password }),
-    });
-    await chrome.storage.local.set({ token: data.token, email });
-    init();
-  } catch (e) {
-    $('auth-err').textContent = e.message;
-    $('auth-err').classList.remove('hidden');
+  if (!email || !password) {
+    showErr('auth-err', 'Enter your email and password.');
+    return;
   }
+  $('btn-login').disabled = true;
+  try {
+    await chrome.storage.local.set({ auth: { serverUrl } });
+    const { data } = await bg({ type: 'API', path: '/api/auth/login', method: 'POST', body: { email, password } });
+    await chrome.storage.local.set({ auth: { serverUrl, token: data.token, user: data.user, expired: false } });
+    $('login-pass').value = '';
+    bg({ type: 'SYNC_NOW' }).catch(() => {});
+    await render();
+    checkPermissions();
+  } catch (e) {
+    showErr('auth-err', e.message);
+  } finally {
+    $('btn-login').disabled = false;
+  }
+};
+
+$('btn-relogin').onclick = async () => {
+  const { auth } = await chrome.storage.local.get('auth');
+  await chrome.storage.local.set({ auth: { ...auth, expired: true } });
 };
 
 $('btn-logout').onclick = async () => {
-  await chrome.storage.local.remove(['token', 'email']);
-  $('main-box').classList.add('hidden');
-  $('auth-box').classList.remove('hidden');
+  const { auth } = await chrome.storage.local.get('auth');
+  await chrome.storage.local.set({ auth: { serverUrl: auth && auth.serverUrl, user: auth && auth.user } });
 };
+
+$('btn-grant').onclick = async () => {
+  await chrome.permissions.request({ origins: [MEET_ORIGIN] }).catch(() => false);
+  checkPermissions();
+};
+
+$('btn-join').onclick = async () => {
+  showErr('join-err', '');
+  try {
+    await bg({ type: 'JOIN_MEETING', url: $('meet-url').value, title: $('meet-title').value });
+    $('meet-url').value = '';
+    $('meet-title').value = '';
+  } catch (e) {
+    showErr('join-err', e.message);
+  }
+};
+
+$('btn-sync').onclick = () => bg({ type: 'SYNC_NOW' }).catch(() => {});
+$('btn-load-brain').onclick = loadBrainTranscripts;
+
+$('btn-ask').onclick = async () => {
+  const message = $('ask-q').value.trim();
+  if (!message) return;
+  $('ask-reply').textContent = 'Asking AURA…';
+  try {
+    const { data } = await bg({
+      type: 'API',
+      path: '/api/brain/chat',
+      method: 'POST',
+      body: { source_app: 'aura_meetings', message, local_time: hm(Date.now()) },
+    });
+    $('ask-reply').textContent = data.reply || '(no reply)';
+  } catch (e) {
+    $('ask-reply').textContent = `Error: ${e.message}`;
+  }
+};
+$('ask-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-ask').click(); });
+
+async function saveSettings() {
+  await chrome.storage.local.set({
+    settings: { autoCapture: $('set-auto').checked, joinMuted: $('set-muted').checked, selfName: $('set-name').value.trim() },
+  });
+}
+$('set-auto').onchange = saveSettings;
+$('set-muted').onchange = saveSettings;
+$('set-name').onchange = saveSettings;
 
 document.querySelectorAll('.tab').forEach((btn) => {
   btn.onclick = () => {
     document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === btn));
     document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${btn.dataset.tab}`));
-    if (btn.dataset.tab === 'timeline') loadMeetings();
   };
 });
 
-$('btn-start-meet').onclick = async () => {
-  const title = $('meet-title').value.trim() || `Meeting ${new Date().toLocaleTimeString().slice(0, 5)}`;
-  const session = {
-    recording: true,
-    title,
-    date: new Date().toISOString().slice(0, 10),
-    startTime: new Date().toTimeString().slice(0, 5),
-    lines: [`[${new Date().toTimeString().slice(0, 5)}] Session started: ${title}`],
-  };
-  await chrome.storage.local.set({ activeSession: session });
-  renderSession(session);
-};
-
-$('btn-add-line').onclick = async () => {
-  const txt = $('manual-line').value.trim();
-  if (!txt) return;
-  const { activeSession } = await getAuth();
-  const session = activeSession || { recording: true, title: $('meet-title').value.trim() || 'Meeting', date: new Date().toISOString().slice(0, 10), startTime: new Date().toTimeString().slice(0, 5), lines: [] };
-  session.lines.push(`[${new Date().toTimeString().slice(0, 5)}] Note: ${txt}`);
-  $('manual-line').value = '';
-  await chrome.storage.local.set({ activeSession: session });
-  renderSession(session);
-};
-
-$('btn-mic-listen').onclick = () => {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) {
-    $('live-transcript').textContent += '\n[Mic speech API unavailable in popup; use Google Meet captions or manual note.]';
-    return;
-  }
-  if (recognition) { recognition.stop(); recognition = null; $('btn-mic-listen').textContent = 'Mic Speech'; return; }
-  recognition = new SR();
-  recognition.continuous = true;
-  recognition.lang = 'en-US';
-  recognition.onresult = async (ev) => {
-    const chunk = ev.results[ev.results.length - 1][0].transcript.trim();
-    if (!chunk) return;
-    const { activeSession } = await getAuth();
-    const session = activeSession || { recording: true, title: $('meet-title').value.trim() || 'Meeting', date: new Date().toISOString().slice(0, 10), startTime: new Date().toTimeString().slice(0, 5), lines: [] };
-    session.lines.push(`[${new Date().toTimeString().slice(0, 5)}] Mic: ${chunk}`);
-    await chrome.storage.local.set({ activeSession: session });
-    renderSession(session);
-  };
-  recognition.start();
-  $('btn-mic-listen').textContent = 'Stop Mic';
-};
-
-$('btn-stop-sync').onclick = async () => {
-  if (recognition) { recognition.stop(); recognition = null; }
-  const { activeSession } = await getAuth();
-  if (!activeSession) return;
-  $('status-sub').textContent = 'Syncing & summarizing meeting to AURA...';
-  try {
-    const content = `Meeting Title: ${activeSession.title}\nTimeline Transcript:\n${(activeSession.lines || []).join('\n')}`;
-    await api('/api/apps/ingest', {
-      method: 'POST',
-      body: JSON.stringify({
-        source_app: 'aura_meetings',
-        date: activeSession.date,
-        hour_slot: `${activeSession.startTime}-${new Date().toTimeString().slice(0, 5)}`,
-        content,
-      }),
-    });
-    await chrome.storage.local.remove('activeSession');
-    renderSession(null);
-    loadMeetings();
-  } catch (e) {
-    $('status-sub').textContent = `Sync error: ${e.message}`;
-  }
-};
-
-async function loadMeetings() {
-  try {
-    const data = await api('/api/apps/records?app_id=aura_meetings');
-    const recs = data.records || [];
-    $('meetings-list').innerHTML = recs.map((r) => {
-      let p = {};
-      try { p = JSON.parse(r.payload_json || '{}'); } catch {}
-      return `<div class="item">
-        <strong>${r.title}</strong>
-        <div class="sub">${p.due_date || r.created_at} ${p.start_time || ''}</div>
-        <div style="margin-top:4px;">${p.details || p.summary || r.payload_json}</div>
-      </div>`;
-    }).join('') || '<div class="sub">No meetings stored yet.</div>';
-  } catch {}
-}
-
-$('btn-refresh-meets').onclick = loadMeetings;
-
-$('btn-ask-brief').onclick = async () => {
-  const q = $('brief-q').value.trim();
-  if (!q) return;
-  $('brief-reply').textContent = 'Asking AURA about your meetings...';
-  try {
-    const res = await api('/api/brain/chat', {
-      method: 'POST',
-      body: JSON.stringify({
-        source_app: 'aura_meetings',
-        message: q,
-        local_time: new Date().toTimeString().slice(0, 5),
-      }),
-    });
-    $('brief-reply').textContent = res.reply;
-  } catch (e) {
-    $('brief-reply').textContent = `Error: ${e.message}`;
-  }
-};
-
-chrome.storage.onChanged.addListener((changes) => {
-  if (changes.activeSession) renderSession(changes.activeSession.newValue);
+chrome.storage.onChanged.addListener((_changes, area) => {
+  if (area === 'local') render();
 });
 
-init();
+render().then(() => {
+  checkPermissions();
+  checkCurrentTab();
+});

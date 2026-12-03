@@ -10,74 +10,102 @@
     <div class="orb"></div>
     <div>
       <div class="title">AURA Meetings Agent</div>
-      <div id="status-sub" class="sub">Autonomous Meeting Listener &amp; Briefer</div>
+      <div id="status-sub" class="sub">Google Meet → Daily Diary → Brain</div>
     </div>
   </header>
 
-  <section id="auth-box" class="card">
-    <label>Server URL
-      <input id="srv-url" type="text" value="https://aura-server1a-core.onrender.com" />
+  <section id="auth-box" class="card hidden">
+    <label>AURA server URL
+      <input id="srv-url" type="url" value="https://aura-server1a-core.onrender.com" />
     </label>
     <label>Email
-      <input id="login-email" type="email" placeholder="pranav@gmail.com" />
+      <input id="login-email" type="email" autocomplete="username" />
     </label>
     <label>Password
-      <input id="login-pass" type="password" placeholder="Password" />
+      <input id="login-pass" type="password" autocomplete="current-password" />
     </label>
-    <button id="btn-login" class="btn-primary">Sign In to AURA</button>
+    <button id="btn-login" class="btn-primary wide">Sign in to AURA</button>
+    <div class="sub hint">Use your AURA Core account. Accounts are created in AURA Core.</div>
     <div id="auth-err" class="err hidden"></div>
   </section>
 
   <section id="main-box" class="hidden">
+    <div id="expired-banner" class="banner warn hidden">
+      Your AURA sign-in expired. Transcripts are kept here and will sync after you
+      <button id="btn-relogin" class="link">sign in again</button>.
+    </div>
+    <div id="perm-banner" class="banner warn hidden">
+      The extension needs access to Google Meet to transcribe.
+      <button id="btn-grant" class="link">Grant access</button>
+    </div>
+
     <nav class="tabs">
-      <button class="tab active" data-tab="live">Live Agent</button>
-      <button class="tab" data-tab="timeline">Meeting Timeline</button>
-      <button class="tab" data-tab="brief">Ask AURA</button>
+      <button class="tab active" data-tab="live">Live</button>
+      <button class="tab" data-tab="meetings">Meetings</button>
+      <button class="tab" data-tab="ask">Ask AURA</button>
+      <button class="tab" data-tab="settings">Settings</button>
     </nav>
 
     <div id="tab-live" class="panel active">
       <div class="card">
-        <label>Meeting Title
-          <input id="meet-title" type="text" placeholder="e.g. DBMS Project Sync" />
+        <label>Google Meet link or code
+          <input id="meet-url" type="text" placeholder="https://meet.google.com/abc-defg-hij" />
         </label>
+        <label>Meeting title <span class="opt">(optional)</span>
+          <input id="meet-title" type="text" placeholder="e.g. DBMS project sync" />
+        </label>
+        <button id="btn-join" class="btn-primary wide">Join &amp; transcribe</button>
+        <div id="join-err" class="err hidden"></div>
+        <button id="btn-this-tab" class="btn-secondary wide hidden">Transcribe the Meet in this tab</button>
+      </div>
+
+      <div id="live-list"></div>
+
+      <div id="queue-box" class="card hidden">
+        <div class="row between">
+          <strong id="queue-title" class="small"></strong>
+          <button id="btn-sync" class="btn-ghost">Retry now</button>
+        </div>
+        <div id="queue-list"></div>
+      </div>
+    </div>
+
+    <div id="tab-meetings" class="panel">
+      <div class="sub section">Summarised by the Daily Diary</div>
+      <div id="history-list" class="list"></div>
+      <div class="row between section">
+        <span class="sub">Transcripts stored in your Brain</span>
+        <button id="btn-load-brain" class="btn-ghost">Load</button>
+      </div>
+      <div id="brain-list" class="list"></div>
+    </div>
+
+    <div id="tab-ask" class="panel">
+      <div class="card">
+        <div class="sub">Ask about past meetings: decisions, who said what, action items.</div>
+        <div id="ask-reply" class="transcript">e.g. "What did Rahul commit to in today's project sync?"</div>
         <div class="row">
-          <button id="btn-start-meet" class="btn-primary">Start Listening</button>
-          <button id="btn-mic-listen" class="btn-secondary">Mic Speech</button>
-          <button id="btn-stop-sync" class="btn-accent hidden">End &amp; Sync</button>
+          <input id="ask-q" type="text" placeholder="What did I miss in today's meeting?" />
+          <button id="btn-ask" class="btn-primary">Ask</button>
         </div>
-        <div class="row" style="margin-top:8px;">
-          <input id="manual-line" type="text" placeholder="Or add manual meeting note / transcript..." />
-          <button id="btn-add-line" class="btn-ghost">+</button>
-        </div>
+      </div>
+    </div>
+
+    <div id="tab-settings" class="panel">
+      <div class="card">
+        <label class="check"><input id="set-auto" type="checkbox" /> Transcribe every Google Meet I join</label>
+        <div class="sub hint">Off: only meetings opened with "Join &amp; transcribe" or started from this popup.</div>
+        <label class="check"><input id="set-muted" type="checkbox" /> When auto-joining, join with mic and camera off</label>
+        <label>Your name in transcripts <span class="opt">(Meet shows you as "You")</span>
+          <input id="set-name" type="text" />
+        </label>
+        <div class="sub hint">Let other participants know their words are being transcribed.</div>
       </div>
       <div class="card">
-        <div class="sub">Local Buffer (zero server load until meeting ends):</div>
-        <div id="live-transcript" class="transcript">No active meeting lines yet.</div>
+        <div class="row between"><span class="sub">Server</span><span id="srv-label" class="small mono"></span></div>
+        <div class="row between"><span class="sub">Signed in as</span><span id="user-label" class="small"></span></div>
+        <button id="btn-logout" class="btn-ghost wide">Sign out</button>
       </div>
-    </div>
-
-    <div id="tab-timeline" class="panel">
-      <div class="row" style="margin-bottom:8px;">
-        <span class="sub">Meeting-Wise Timeline</span>
-        <button id="btn-refresh-meets" class="btn-ghost">Refresh</button>
-      </div>
-      <div id="meetings-list" class="list"></div>
-    </div>
-
-    <div id="tab-brief" class="panel">
-      <div class="card">
-        <div class="sub">Missed a meeting? Let AURA teach &amp; brief you from your Brain:</div>
-        <div id="brief-reply" class="transcript" style="margin:8px 0;">Ask anything about your past meetings, decisions, or assigned tasks.</div>
-        <div class="row">
-          <input id="brief-q" type="text" placeholder="What did I miss in today's meeting?" />
-          <button id="btn-ask-brief" class="btn-primary">Ask</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="footer-row">
-      <span id="user-label" class="sub"></span>
-      <button id="btn-logout" class="btn-ghost">Sign Out</button>
     </div>
   </section>
 
