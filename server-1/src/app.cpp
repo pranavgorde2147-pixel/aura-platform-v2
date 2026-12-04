@@ -1,8 +1,10 @@
 #include "server1/app.hpp"
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <thread>
 
 #include "aura/crypto.hpp"
 #include "aura/http_client.hpp"
@@ -22,12 +24,43 @@ void send_upstream(httplib::Response& res, const HttpResponse& upstream) {
   if (!upstream.error_message.empty()) {
     res.status = 502;
     res.set_content(
-        make_error("UPSTREAM_UNAVAILABLE", "Downstream service error: " + upstream.error_message).dump(),
+        make_error("UPSTREAM_UNAVAILABLE", "Downstream service waking up or unreachable: " + upstream.error_message).dump(),
         "application/json");
     return;
   }
   res.status = static_cast<int>(upstream.status_code);
   res.set_content(upstream.body, "application/json");
+}
+
+bool is_transient_upstream(const HttpResponse& r) {
+  return !r.error_message.empty() || r.status_code == 502 || r.status_code == 503 || r.status_code == 504;
+}
+
+HttpResponse request_with_retry(const std::string& method,
+                                const std::string& url,
+                                const std::string& body,
+                                const std::map<std::string, std::string>& headers,
+                                long timeout_ms,
+                                int max_attempts = 3) {
+  HttpResponse resp;
+  for (int attempt = 0; attempt < max_attempts; ++attempt) {
+    resp = HttpClient::request(method, url, body, headers, timeout_ms);
+    if (!is_transient_upstream(resp) || attempt + 1 == max_attempts) {
+      return resp;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2000 * (attempt + 1)));
+  }
+  return resp;
+}
+
+HttpResponse post_json_with_retry(const std::string& url,
+                                  const nlohmann::json& body,
+                                  const std::map<std::string, std::string>& headers,
+                                  long timeout_ms,
+                                  int max_attempts = 3) {
+  auto h = headers;
+  h["Content-Type"] = "application/json";
+  return request_with_retry("POST", url, body.dump(), h, timeout_ms, max_attempts);
 }
 
 std::string build_query_string(const httplib::Request& req) {
@@ -151,7 +184,7 @@ void Server1App::proxy_to_server3(const httplib::Request& req,
   auto headers = internal_headers(ctx, actor);
   if (is_non_core) headers["X-Aura-Exclude-Special"] = "1";
   if (!req.body.empty()) headers["Content-Type"] = "application/json";
-  auto resp = HttpClient::request(method, url, req.body, headers, 20000);
+  auto resp = request_with_retry(method, url, req.body, headers, 45000);
   send_upstream(res, resp);
 }
 
@@ -852,12 +885,8 @@ void Server1App::setup_routes() {
       prov_cfg = q.rows[0];
     }
     body["provider_config"] = prov_cfg;
-    auto s2 = HttpClient::post_json(
+    auto s2 = post_json_with_retry(
         cfg_.server2_url + "/internal/ai/chat", body, internal_headers(*ctx, "ai_runtime"), 120000);
-    if (!s2.error_message.empty() || s2.status_code == 502 || s2.status_code == 503) {
-      s2 = HttpClient::post_json(
-          cfg_.server2_url + "/internal/ai/chat", body, internal_headers(*ctx, "ai_runtime"), 120000);
-    }
     send_upstream(res, s2);
   });
 
@@ -982,12 +1011,8 @@ void Server1App::setup_routes() {
         {ctx->user_id});
     if (q.ok && !q.rows.empty()) prov_cfg = q.rows[0];
     body["provider_config"] = prov_cfg;
-    auto s2 = HttpClient::post_json(
+    auto s2 = post_json_with_retry(
         cfg_.server2_url + "/internal/ai/plan-schedule", body, internal_headers(*ctx, "aura_planner"), 120000);
-    if (!s2.error_message.empty() || s2.status_code == 502 || s2.status_code == 503) {
-      s2 = HttpClient::post_json(
-          cfg_.server2_url + "/internal/ai/plan-schedule", body, internal_headers(*ctx, "aura_planner"), 120000);
-    }
     send_upstream(res, s2);
   });
 
@@ -1020,12 +1045,8 @@ void Server1App::setup_routes() {
         "VALUES ($1, $2, $3, $4, 'auto_ingest', $5, 'routed', $6);",
         {event_id, ctx->user_id, ctx->brain_id, source_app, body.dump(), Logger::current_iso_timestamp()});
 
-    auto s2 = HttpClient::post_json(
+    auto s2 = post_json_with_retry(
         cfg_.server2_url + "/internal/ai/ingest", body, internal_headers(*ctx, source_app), 120000);
-    if (!s2.error_message.empty() || s2.status_code == 502 || s2.status_code == 503) {
-      s2 = HttpClient::post_json(
-          cfg_.server2_url + "/internal/ai/ingest", body, internal_headers(*ctx, source_app), 120000);
-    }
     send_upstream(res, s2);
   });
 

@@ -24,7 +24,23 @@ async function api(path, opts = {}) {
   if (!(opts.body instanceof FormData) && opts.body && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
-  const res = await fetch(path, { ...opts, headers });
+  let res;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      res = await fetch(path, { ...opts, headers });
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < 3) {
+        await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+        continue;
+      }
+      break;
+    } catch (e) {
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+        continue;
+      }
+      throw e;
+    }
+  }
   const json = await res.json().catch(() => ({ ok: false, error: { message: `HTTP ${res.status}` } }));
   if (!res.ok || !json.ok) {
     throw new Error(json?.error?.message || `Request failed (${res.status})`);

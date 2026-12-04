@@ -74,17 +74,17 @@ async function api(path, { method = 'GET', body, auth } = {}) {
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (a.token) headers.Authorization = `Bearer ${a.token}`;
   let res;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
       res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
-        await new Promise((r) => setTimeout(r, 1500));
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < 3) {
+        await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
         continue;
       }
       break;
     } catch (e) {
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 1500));
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
         continue;
       }
       const err = new Error(`Can't reach the AURA server at ${base}. Is it running?`);

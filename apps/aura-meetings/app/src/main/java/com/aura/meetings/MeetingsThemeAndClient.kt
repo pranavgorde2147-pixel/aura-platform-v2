@@ -149,11 +149,12 @@ class MeetingsClient(context: Context) {
                 else -> builder.method(method, reqBody ?: "{}".toRequestBody("application/json".toMediaType()))
             }
             var lastErr: Exception? = null
-            for (attempt in 0..1) {
+            for (attempt in 0..3) {
                 try {
+                    var shouldRetry = false
                     http.newCall(builder.build()).execute().use { resp ->
-                        if ((resp.code == 502 || resp.code == 503 || resp.code == 504) && attempt == 0) {
-                            kotlinx.coroutines.delay(1500)
+                        if ((resp.code == 502 || resp.code == 503 || resp.code == 504) && attempt < 3) {
+                            shouldRetry = true
                             return@use
                         }
                         val raw = resp.body?.string() ?: "{}"
@@ -174,9 +175,13 @@ class MeetingsClient(context: Context) {
                             obj
                         }
                     }
+                    if (shouldRetry) {
+                        kotlinx.coroutines.delay(2000L * (attempt + 1))
+                        continue
+                    }
                 } catch (e: java.io.IOException) {
                     lastErr = e
-                    if (attempt == 0) kotlinx.coroutines.delay(1500) else throw e
+                    if (attempt < 3) kotlinx.coroutines.delay(2000L * (attempt + 1)) else throw e
                 }
             }
             throw (lastErr ?: RuntimeException("Server waking up (502), please retry"))
