@@ -73,7 +73,6 @@ async function api(path, { method = 'GET', body, auth } = {}) {
   const headers = { 'X-Aura-Client-App': CLIENT_APP };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (a.token) headers.Authorization = `Bearer ${a.token}`;
-
   let res;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {

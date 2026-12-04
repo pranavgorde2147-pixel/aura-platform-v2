@@ -644,6 +644,101 @@ async function loadAppRecords() {
       </div>
     `;
   }).join('') || '<div class="muted">No app records yet.</div>';
+
+  renderMeetingsList(records.filter((r) => r.app_id === 'aura_meetings'));
+}
+
+function renderMeetingsList(meetingRecords) {
+  const box = $('meetings-list');
+  if (!box) return;
+  const parsed = meetingRecords.map((r) => {
+    const p = parsePayload(r);
+    const transcriptLines = Array.isArray(p.transcript)
+      ? p.transcript.map((l) => `[${l.time || ''}] ${l.speaker || 'Speaker'}: ${l.text || ''}`).join('\n')
+      : '';
+    return {
+      id: r.id,
+      recordType: r.record_type || 'meeting_summary',
+      title: p.meeting_title || r.title || 'Untitled Meeting',
+      summary: p.summary || r.summary || '',
+      dueDate: p.due_date || '',
+      hourSlot: p.hour_slot || '',
+      participants: Array.isArray(p.participants) ? p.participants : [],
+      keyPoints: Array.isArray(p.key_points) ? p.key_points : [],
+      actionItems: Array.isArray(p.action_items) ? p.action_items : [],
+      decisions: Array.isArray(p.decisions) ? p.decisions : [],
+      transcriptText: transcriptLines,
+    };
+  });
+
+  const summaries = parsed.filter((m) => m.recordType === 'meeting_summary');
+  const transcripts = parsed.filter((m) => m.recordType === 'transcript');
+  const used = new Set();
+
+  const merged = summaries.map((s) => {
+    const key = `${s.dueDate}|${s.hourSlot}`;
+    const match = transcripts.find((t) => !used.has(t.id) && s.dueDate && `${t.dueDate}|${t.hourSlot}` === key);
+    if (!match) return s;
+    used.add(match.id);
+    return {
+      ...s,
+      participants: s.participants.length ? s.participants : match.participants,
+      transcriptText: s.transcriptText || match.transcriptText,
+    };
+  });
+
+  const transcriptOnly = transcripts.filter((t) => !used.has(t.id));
+  const all = [...merged, ...transcriptOnly];
+
+  if (!all.length) {
+    box.innerHTML = '<div class="muted">No meetings captured yet. Use the AURA Meetings Chrome Extension to join or transcribe a Google Meet.</div>';
+    return;
+  }
+
+  box.innerHTML = all.map((m) => {
+    const bullets = (label, items) => items.length
+      ? `<div style="margin-top:6px;"><strong>${label}:</strong><ul style="margin:4px 0 0 18px;">${items.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul></div>`
+      : '';
+    return `
+      <div class="record-item">
+        <div class="record-head">
+          <strong>${escapeHtml(m.title)}</strong>
+          <span class="pill">${escapeHtml(m.recordType === 'meeting_summary' ? 'AI SUMMARY' : 'TRANSCRIPT')} &bull; ${escapeHtml(m.dueDate)} ${escapeHtml(m.hourSlot)}</span>
+        </div>
+        ${m.participants.length ? `<div class="muted" style="margin-top:4px;">Participants: ${escapeHtml(m.participants.join(', '))}</div>` : ''}
+        ${m.summary ? `<div style="margin-top:6px;">${escapeHtml(m.summary)}</div>` : ''}
+        ${bullets('Key Points', m.keyPoints)}
+        ${bullets('Decisions', m.decisions)}
+        ${bullets('Action Items', m.actionItems)}
+        ${m.transcriptText ? `<details style="margin-top:8px;"><summary class="muted" style="cursor:pointer;">Show Verbatim Transcript</summary><pre style="white-space:pre-wrap;font-size:12px;margin-top:6px;max-height:220px;overflow:auto;">${escapeHtml(m.transcriptText)}</pre></details>` : ''}
+      </div>
+    `;
+  }).join('');
+}
+
+if ($('btn-meetings-refresh')) {
+  $('btn-meetings-refresh').onclick = () => loadAppRecords();
+}
+
+if ($('btn-meeting-ask')) {
+  $('btn-meeting-ask').onclick = async () => {
+    const q = $('meeting-question').value.trim();
+    if (!q) return;
+    $('meeting-reply').textContent = 'Searching your meeting summaries & transcripts in Brain...';
+    try {
+      const res = await api('/api/brain/chat', {
+        method: 'POST',
+        body: JSON.stringify({
+          message: q,
+          source_app: 'aura_meetings',
+          local_time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }),
+        }),
+      });
+      $('meeting-reply').textContent = res.reply;
+    } catch (err) {
+      $('meeting-reply').textContent = `Error: ${err.message}`;
+    }
+  };
 }
 
 $('btn-health-log').onclick = async () => {

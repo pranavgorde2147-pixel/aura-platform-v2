@@ -132,22 +132,53 @@ async function loadBrainTranscripts() {
   list.replaceChildren(el('div', { class: 'sub' }, 'Loading…'));
   try {
     const { data } = await bg({ type: 'API', path: '/api/apps/records?app_id=aura_meetings' });
-    const recs = (data.records || []).filter((r) => r.record_type === 'transcript');
-    if (!recs.length) {
-      list.replaceChildren(el('div', { class: 'sub' }, 'No transcripts stored yet.'));
+    const allRecs = data.records || [];
+    const summaries = allRecs.filter((r) => r.record_type === 'meeting_summary');
+    const transcripts = allRecs.filter((r) => r.record_type === 'transcript');
+    if (!summaries.length && !transcripts.length) {
+      list.replaceChildren(el('div', { class: 'sub' }, 'No meetings stored yet.'));
       return;
     }
-    list.replaceChildren(...recs.map((r) => {
+    const items = [];
+    const usedTranscripts = new Set();
+    for (const s of summaries) {
+      let sp = {};
+      try { sp = JSON.parse(s.payload_json || '{}'); } catch { /* keep empty */ }
+      const slotKey = `${sp.due_date || ''}|${sp.hour_slot || ''}`;
+      const match = transcripts.find((t) => {
+        if (usedTranscripts.has(t.id)) return false;
+        let tp = {};
+        try { tp = JSON.parse(t.payload_json || '{}'); } catch { return false; }
+        return sp.due_date && `${tp.due_date || ''}|${tp.hour_slot || ''}` === slotKey;
+      });
+      let tp = {};
+      if (match) {
+        usedTranscripts.add(match.id);
+        try { tp = JSON.parse(match.payload_json || '{}'); } catch { /* keep empty */ }
+      }
+      const lines = (tp.transcript || []).map((l) => el('div', {}, el('span', { class: 'ln-time' }, l.time), ' ', el('span', { class: 'ln-who' }, l.speaker), ': ', l.text));
+      const body = lines.length ? el('div', { class: 'transcript hidden' }, lines) : null;
+      const participants = (sp.participants && sp.participants.length ? sp.participants : tp.participants) || [];
+      items.push(el('div', { class: 'item' },
+        el('strong', {}, tp.meeting_title || s.title),
+        el('div', { class: 'sub' }, `${sp.due_date || ''} ${sp.hour_slot || ''}${participants.length ? ' · ' + participants.join(', ') : ''}`),
+        sp.summary || s.summary ? el('div', { class: 'summary' }, sp.summary || s.summary) : null,
+        body ? el('button', { class: 'link', onclick: () => body.classList.toggle('hidden') }, `Show transcript (${tp.line_count || lines.length} lines)`) : null,
+        body));
+    }
+    for (const r of transcripts) {
+      if (usedTranscripts.has(r.id)) continue;
       let p = {};
       try { p = JSON.parse(r.payload_json || '{}'); } catch { /* keep empty */ }
       const lines = (p.transcript || []).map((l) => el('div', {}, el('span', { class: 'ln-time' }, l.time), ' ', el('span', { class: 'ln-who' }, l.speaker), ': ', l.text));
       const body = el('div', { class: 'transcript hidden' }, lines);
-      return el('div', { class: 'item' },
+      items.push(el('div', { class: 'item' },
         el('strong', {}, p.meeting_title || r.title),
         el('div', { class: 'sub' }, `${p.due_date || ''} ${p.hour_slot || ''} · ${(p.participants || []).join(', ')}`),
         el('button', { class: 'link', onclick: () => body.classList.toggle('hidden') }, `Show transcript (${p.line_count || lines.length} lines)`),
-        body);
-    }));
+        body));
+    }
+    list.replaceChildren(...items);
   } catch (e) {
     list.replaceChildren(el('div', { class: 'err' }, e.message));
   }

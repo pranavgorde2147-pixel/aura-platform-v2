@@ -216,9 +216,10 @@ void Server2App::setup_routes() {
         "3. When the user asks to view, create, update, move, or delete personal information, ALWAYS call the provided backend tools so real SQLite database operations happen.\n"
         "4. Never claim a vault change succeeded unless the tool returned success.\n"
         "5. For delete operations, if the tool returns CONFIRMATION_REQUIRED, explain the exact target record to the user and ask them to confirm.\n"
-        "6. CROSS-APP PROACTIVE INTELLIGENCE: Always inspect `recent_memories`, `app_records` (`aura_diary`, `aura_calendar`, `aura_tasks`, `aura_notifications`, `aura_health`), and `timeline` in the Brain Context. "
+        "6. CROSS-APP PROACTIVE INTELLIGENCE: Always inspect `recent_memories`, `app_records` (`aura_meetings`, `aura_diary`, `aura_calendar`, `aura_tasks`, `aura_notifications`, `aura_health`), and `timeline` in the Brain Context. "
         "If the user asks to study or work while an urgent exam/meeting/deadline is stored in their Brain (e.g. Maths exam tomorrow from Daily Diary), PROACTIVELY remind them first.\n"
-        "7. PERSONAL DOCTOR & WELLNESS GUARD (`aura_health`): Check `aura_health` records (sleep hours, water intake, steps, gym workouts, medical reports/conditions, medicine timings). "
+        "7. MEETING ASSISTANT (`aura_meetings`): When the user asks about any meeting (including meetings they did not attend), inspect `aura_meetings` records (`meeting_summary` and `transcript`) as well as `aura_diary` and `recent_memories` in the Brain Context. Answer thoroughly with who said what, key decisions, action items, deadlines, and exact details from the transcript.\n"
+        "8. PERSONAL DOCTOR & WELLNESS GUARD (`aura_health`): Check `aura_health` records (sleep hours, water intake, steps, gym workouts, medical reports/conditions, medicine timings). "
         "If it is late at night (after 23:00 or before 05:00) OR their recent sleep is low (< 6 hours), proactively advise them to sleep/rest even when they are in Study AI or another app. "
         "When asked about food, diet, or gym workouts, tailor advice to their stored medical reports, conditions, and medicine timings (clearly noting it is informational wellness guidance, not a substitute for a licensed physician).\n"
         "Active Source App: " +
@@ -401,6 +402,8 @@ void Server2App::setup_routes() {
     }
     std::string target_date = body.value("date", current_ist_date());
     std::string hour_slot = body.value("hour_slot", "");
+    std::string content_kind = body.value("content_kind", "");
+    bool is_meeting = (content_kind == "meeting_transcript" || source_app == "aura_meetings");
 
     nlohmann::json prov_json = body.value("provider_config", nlohmann::json::object());
     ProviderConfig pcfg;
@@ -435,6 +438,9 @@ void Server2App::setup_routes() {
     std::string today = current_ist_date();
     std::string slot_info = hour_slot.empty() ? "current hour" : hour_slot;
     std::string start_hh = hour_slot.size() >= 5 ? hour_slot.substr(0, 5) : current_ist_hhmm();
+    std::string meeting_rule = is_meeting
+        ? "6. Because this is a MEETING TRANSCRIPT, ALSO call `create_app_record` with app_id='aura_meetings', record_type='meeting_summary', category='Meetings', title='Meeting Summary (" + slot_info + "): <short topic>', and payload={due_date:'" + target_date + "', start_time:'" + start_hh + "', hour_slot:'" + slot_info + "', participants:['Speaker 1','Speaker 2'], summary:'<concise summary>', key_points:['point 1','point 2'], action_items:['action 1'], decisions:['decision 1'], status:'summarized'}.\n"
+        : "";
     std::string sys_prompt =
         "You are AURA's Autonomous Cross-App Brain Extractor for source app '" + source_app + "'. Today's date (IST): " + today + ". Entry date: " + target_date + ", Hour slot: " + slot_info + ".\n"
         "Analyze the incoming 1-hour transcribed conversation / diary text and AUTOMATICALLY persist structured items using tools:\n"
@@ -442,7 +448,8 @@ void Server2App::setup_routes() {
         "2. Call `create_memory` to store a concise episodic/long_term summary.\n"
         "3. For any meeting, exam, or scheduled event -> call `create_app_record` with app_id='aura_calendar', record_type='event', category='Calendar', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high|medium|low', status:'scheduled', details:'...'}.\n"
         "4. For any assignment, homework, or action item -> call `create_app_record` with app_id='aura_tasks', record_type='task', category='Tasks', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high|medium|low', status:'pending', details:'...'}.\n"
-        "5. For EVERY urgent reminder (exams, meetings, assignments) -> ALSO call `create_app_record` with app_id='aura_notifications', record_type='alert', category='General', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high', status:'unread', source:'" + source_app + "', details:'...'}.\n"
+        "5. For EVERY urgent reminder (exams, meetings, assignments) -> ALSO call `create_app_record` with app_id='aura_notifications', record_type='alert', category='General', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high', status:'unread', source:'" + source_app + "', details:'...'}.\n" +
+        meeting_rule +
         "Always compute exact YYYY-MM-DD dates relative to today (" + today + "). Execute all needed tool calls, then return a short summary.";
 
     std::vector<ChatMessage> history = {
@@ -471,6 +478,30 @@ void Server2App::setup_routes() {
                                             tc.name, tc.arguments);
         executed_tools.push_back({{"tool", tc.name}, {"arguments", tc.arguments}, {"ok", t_res.ok}});
         history.push_back({"tool", nlohmann::json{{"ok", t_res.ok}, {"data", t_res.output}}.dump(), tc.id, tc.name, {}});
+      }
+    }
+
+    // Guarantee a meeting_summary entry exists in aura_meetings when ingesting a meeting transcript
+    if (is_meeting && !summary.empty()) {
+      bool has_meeting_record = false;
+      for (const auto& ex : executed_tools) {
+        if (ex.value("tool", "") == "create_app_record" && ex.value("ok", false) &&
+            ex.contains("arguments") && ex["arguments"].value("app_id", "") == "aura_meetings") {
+          has_meeting_record = true;
+          break;
+        }
+      }
+      if (!has_meeting_record) {
+        nlohmann::json fallback_args = {
+            {"app_id", "aura_meetings"},
+            {"record_type", "meeting_summary"},
+            {"category", "Meetings"},
+            {"title", "Meeting Summary (" + target_date + " " + slot_info + ")"},
+            {"summary", summary},
+            {"payload", {{"due_date", target_date}, {"start_time", start_hh}, {"hour_slot", slot_info}, {"summary", summary}, {"status", "summarized"}}},
+        };
+        auto t_res = tool_executor_.execute(user_id, brain_id, "Meeting summary fallback", "create_app_record", fallback_args);
+        executed_tools.push_back({{"tool", "create_app_record"}, {"arguments", fallback_args}, {"ok", t_res.ok}});
       }
     }
 

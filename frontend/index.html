@@ -300,6 +300,19 @@
           </div>
           <div id="ingest-result" class="chat-preview muted">Hourly summary, key points &amp; extracted tasks/alerts will appear here and in the Calendar below.</div>
         </div>
+        <div class="card">
+          <div class="card-header-row">
+            <h3>AURA Meetings (Extension Summaries &amp; Ask AI)</h3>
+            <button id="btn-meetings-refresh" class="btn-secondary" type="button">Refresh Meetings</button>
+          </div>
+          <p class="muted">Meetings captured by the AURA Meetings Chrome Extension are summarized into your Brain. Ask AURA anything about a meeting you missed.</p>
+          <div class="filter-row">
+            <input id="meeting-question" type="text" placeholder="Ask about any meeting (e.g. What did Rahul agree to? Summarize today's standup...)" />
+            <button id="btn-meeting-ask" class="btn-primary" type="button">Ask AI About Meetings</button>
+          </div>
+          <div id="meeting-reply" class="chat-preview muted">AI answers from your stored meeting summaries and transcripts will appear here.</div>
+          <div id="meetings-list" class="record-list" style="margin-top:12px;"></div>
+        </div>
         <div class="two-col">
           <div class="card">
             <div class="card-header-row">

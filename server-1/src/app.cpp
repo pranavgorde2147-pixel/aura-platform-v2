@@ -189,7 +189,7 @@ void Server1App::setup_routes() {
     res.set_header("X-Content-Type-Options", "nosniff");
     res.set_header("X-Frame-Options", "DENY");
     res.set_header("Access-Control-Allow-Origin", "*");
-    res.set_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id");
+    res.set_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id, X-Aura-Client-App");
     res.set_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
     if (req.method == "OPTIONS") {
       res.status = 204;
