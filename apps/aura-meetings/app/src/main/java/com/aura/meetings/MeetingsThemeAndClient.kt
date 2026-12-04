@@ -58,6 +58,15 @@ enum class MeetingsDest { CHAT, MEETINGS, EXTENSION }
 
 fun formatMeetingsMarkdown(raw: String): AnnotatedString {
     val normalized = raw
+        .replace(Regex("(?i)<br\\s*/?>"), "\n")
+        .replace(Regex("(?i)</?(p|div|li|tr|h[1-6])[^>]*>"), "\n")
+        .replace(Regex("(?i)<t[dh][^>]*>"), " ")
+        .replace(Regex("<[^>]+>"), "")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace(Regex("\n{3,}"), "\n\n")
         .replace(Regex("(?m)^[-*]\\s+"), "• ")
         .replace(Regex("(?m)^#{1,3}\\s+"), "")
     return buildAnnotatedString {
