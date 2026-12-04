@@ -201,7 +201,12 @@
   }
 
   function parseBlock(block) {
-    let speaker = clean(block.querySelector(NAME_SELECTORS)?.innerText);
+    let speaker = clean(
+      block.querySelector(NAME_SELECTORS)?.innerText ||
+      block.getAttribute('data-sender-name') ||
+      block.querySelector('[data-sender-name]')?.getAttribute('data-sender-name') ||
+      block.querySelector('img[alt]')?.getAttribute('alt')
+    );
     let text = clean(block.querySelector(TEXT_SELECTORS)?.innerText);
     if (!speaker || !text) {
       const lines = (block.innerText || '').split('\n').map(clean).filter(Boolean);

@@ -439,7 +439,7 @@ void Server2App::setup_routes() {
     std::string slot_info = hour_slot.empty() ? "current hour" : hour_slot;
     std::string start_hh = hour_slot.size() >= 5 ? hour_slot.substr(0, 5) : current_ist_hhmm();
     std::string meeting_rule = is_meeting
-        ? "6. Because this is a MEETING TRANSCRIPT, ALSO call `create_app_record` with app_id='aura_meetings', record_type='meeting_summary', category='Meetings', title='Meeting Summary (" + slot_info + "): <short topic>', and payload={due_date:'" + target_date + "', start_time:'" + start_hh + "', hour_slot:'" + slot_info + "', participants:['Speaker 1','Speaker 2'], summary:'<concise summary>', key_points:['point 1','point 2'], action_items:['action 1'], decisions:['decision 1'], status:'summarized'}.\n"
+        ? "6. Because this is a MEETING TRANSCRIPT, ALSO call `create_app_record` with app_id='aura_meetings', record_type='meeting_summary', category='Meetings', title='Meeting Summary (" + slot_info + "): <short topic>', and payload={due_date:'" + target_date + "', start_time:'" + start_hh + "', hour_slot:'" + slot_info + "', participants:['Speaker 1','Speaker 2'], summary:'<concise speaker-attributed summary>', key_points:['Speaker 1: point 1','Speaker 2: point 2'], action_items:['Speaker: action 1'], decisions:['Speaker: decision 1'], status:'summarized'}. Always preserve WHO said, agreed to, or was assigned each point.\n"
         : "";
     std::string sys_prompt =
         "You are AURA's Autonomous Cross-App Brain Extractor for source app '" + source_app + "'. Today's date (IST): " + today + ". Entry date: " + target_date + ", Hour slot: " + slot_info + ".\n"

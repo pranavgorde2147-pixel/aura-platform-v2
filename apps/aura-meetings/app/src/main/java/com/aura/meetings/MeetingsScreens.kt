@@ -12,6 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -478,6 +479,7 @@ fun MeetingDetailScreen(
     val clipboard = LocalClipboardManager.current
     val scrollState = rememberScrollState()
     var showTranscript by remember { mutableStateOf(false) }
+    var selectedSpeaker by remember { mutableStateOf<String?>(null) }
     var messages by remember { mutableStateOf<List<MeetingsChatMsg>>(emptyList()) }
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
@@ -569,15 +571,62 @@ fun MeetingDetailScreen(
                             }
                         }
                         if (meeting.participants.isNotEmpty()) {
-                            Row(verticalAlignment = Alignment.Top) {
-                                Icon(Icons.Default.People, null, tint = MeetingsColors.Muted, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    meeting.participants.joinToString(", "),
-                                    color = MeetingsColors.Muted,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.People, null, tint = MeetingsColors.Muted, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "Tap a person to see what they said:",
+                                        color = MeetingsColors.Muted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    val allSelected = selectedSpeaker == null
+                                    Surface(
+                                        color = if (allSelected) MeetingsColors.Emerald else MeetingsColors.SurfaceAlt,
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(1.dp, if (allSelected) MeetingsColors.Emerald else MeetingsColors.Border),
+                                        modifier = Modifier.clickable {
+                                            selectedSpeaker = null
+                                        }
+                                    ) {
+                                        Text(
+                                            "All",
+                                            color = if (allSelected) Color.White else MeetingsColors.Muted,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                    meeting.participants.forEach { person ->
+                                        val isSel = selectedSpeaker == person
+                                        Surface(
+                                            color = if (isSel) MeetingsColors.Emerald else MeetingsColors.SurfaceAlt,
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(1.dp, if (isSel) MeetingsColors.Emerald else MeetingsColors.Border),
+                                            modifier = Modifier.clickable {
+                                                if (isSel) {
+                                                    selectedSpeaker = null
+                                                } else {
+                                                    selectedSpeaker = person
+                                                    showTranscript = true
+                                                }
+                                            }
+                                        ) {
+                                            Text(
+                                                person,
+                                                color = if (isSel) Color.White else MeetingsColors.Text,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -619,6 +668,13 @@ fun MeetingDetailScreen(
                 }
 
                 if (meeting.transcriptText.isNotBlank()) {
+                    val allLines = meeting.transcriptText.lines().filter { it.isNotBlank() }
+                    val visibleLines = selectedSpeaker?.let { sp ->
+                        allLines.filter { line ->
+                            line.contains("] $sp:", ignoreCase = true) ||
+                                line.startsWith("$sp:", ignoreCase = true)
+                        }
+                    } ?: allLines
                     Surface(
                         color = MeetingsColors.Surface,
                         shape = RoundedCornerShape(14.dp),
@@ -633,14 +689,14 @@ fun MeetingDetailScreen(
                                 Icon(Icons.Default.Description, null, tint = MeetingsColors.Emerald, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    "Full Transcript",
+                                    selectedSpeaker?.let { "What $it said" } ?: "Full Transcript",
                                     color = MeetingsColors.Text,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    "${meeting.transcriptText.lines().size} lines",
+                                    "${visibleLines.size} lines",
                                     color = MeetingsColors.Muted,
                                     fontSize = 11.sp
                                 )
@@ -655,7 +711,7 @@ fun MeetingDetailScreen(
                             if (showTranscript) {
                                 HorizontalDivider(color = MeetingsColors.Border)
                                 Text(
-                                    meeting.transcriptText,
+                                    if (visibleLines.isEmpty()) "No lines recorded for $selectedSpeaker." else visibleLines.joinToString("\n"),
                                     color = MeetingsColors.Muted,
                                     fontSize = 12.sp,
                                     lineHeight = 18.sp

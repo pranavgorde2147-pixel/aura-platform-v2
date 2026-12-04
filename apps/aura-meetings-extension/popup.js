@@ -69,6 +69,52 @@ async function render() {
   renderHistory(s.history || []);
 }
 
+const liveSpeakerFilter = new Map();
+
+function buildSpeakerTranscript(lines, selectedSpeaker, onSelect) {
+  const counts = new Map();
+  for (const l of lines) {
+    const who = l.speaker || 'Unknown speaker';
+    counts.set(who, (counts.get(who) || 0) + 1);
+  }
+  const speakers = [...counts.keys()];
+  const box = el('div', { class: 'transcript' });
+  const renderLines = (who) => {
+    const filtered = who ? lines.filter((l) => (l.speaker || 'Unknown speaker') === who) : lines;
+    const nodes = filtered.length
+      ? filtered.map((l) => el('div', {}, el('span', { class: 'ln-time' }, l.time || hms(l.t)), ' ', el('span', { class: 'ln-who' }, l.speaker || 'Unknown speaker'), ': ', l.text))
+      : [el('span', { class: 'sub' }, 'Waiting for someone to speak… (captions must be on)')];
+    box.replaceChildren(...nodes);
+    box.scrollTop = box.scrollHeight;
+  };
+
+  let chips = null;
+  if (speakers.length > 0) {
+    const chipRow = el('div', { class: 'speaker-chips' });
+    const updateChips = (active) => {
+      chipRow.replaceChildren(
+        el('button', {
+          class: `speaker-chip${!active ? ' active' : ''}`,
+          onclick: () => { onSelect(null); updateChips(null); renderLines(null); },
+        }, `All (${lines.length})`),
+        ...speakers.map((sp) => el('button', {
+          class: `speaker-chip${active === sp ? ' active' : ''}`,
+          onclick: () => {
+            const next = active === sp ? null : sp;
+            onSelect(next);
+            updateChips(next);
+            renderLines(next);
+          },
+        }, `${sp} (${counts.get(sp)})`)),
+      );
+    };
+    updateChips(selectedSpeaker);
+    chips = chipRow;
+  }
+  renderLines(selectedSpeaker);
+  return { chips, box };
+}
+
 function renderLive(sessions) {
   const box = $('live-list');
   box.replaceChildren();
@@ -76,11 +122,13 @@ function renderLive(sessions) {
     ? `Transcribing ${sessions.length} meeting${sessions.length > 1 ? 's' : ''}`
     : 'Google Meet → Daily Diary → Brain';
   for (const sess of sessions) {
-    const recent = sess.lines.slice(-12);
-    const lines = recent.length
-      ? recent.map((l) => el('div', {}, el('span', { class: 'ln-time' }, hms(l.t)), ' ', el('span', { class: 'ln-who' }, l.speaker), ': ', l.text))
-      : [el('span', { class: 'sub' }, 'Waiting for someone to speak… (captions must be on)')];
-    const transcript = el('div', { class: 'transcript' }, lines);
+    const recent = sess.lines.slice(-40);
+    const activeSpeaker = liveSpeakerFilter.get(sess.id) || null;
+    const { chips, box: transcript } = buildSpeakerTranscript(
+      recent,
+      activeSpeaker,
+      (sp) => { if (sp) liveSpeakerFilter.set(sess.id, sp); else liveSpeakerFilter.delete(sess.id); },
+    );
     box.append(
       el('div', { class: 'card live' },
         el('div', { class: 'live-head' },
@@ -97,6 +145,7 @@ function renderLive(sessions) {
               await bg({ type: 'END_SESSION', tabId: sess.tabId }).catch(() => {});
             },
           }, 'End & send to Diary')),
+        chips,
         transcript));
     transcript.scrollTop = transcript.scrollHeight;
   }
@@ -156,26 +205,32 @@ async function loadBrainTranscripts() {
         usedTranscripts.add(match.id);
         try { tp = JSON.parse(match.payload_json || '{}'); } catch { /* keep empty */ }
       }
-      const lines = (tp.transcript || []).map((l) => el('div', {}, el('span', { class: 'ln-time' }, l.time), ' ', el('span', { class: 'ln-who' }, l.speaker), ': ', l.text));
-      const body = lines.length ? el('div', { class: 'transcript hidden' }, lines) : null;
+      const rawLines = tp.transcript || [];
+      let body = null;
+      if (rawLines.length) {
+        let activeSp = null;
+        const { chips, box: transcriptBox } = buildSpeakerTranscript(rawLines, null, (sp) => { activeSp = sp; });
+        body = el('div', { class: 'hidden' }, chips, transcriptBox);
+      }
       const participants = (sp.participants && sp.participants.length ? sp.participants : tp.participants) || [];
       items.push(el('div', { class: 'item' },
         el('strong', {}, tp.meeting_title || s.title),
         el('div', { class: 'sub' }, `${sp.due_date || ''} ${sp.hour_slot || ''}${participants.length ? ' · ' + participants.join(', ') : ''}`),
         sp.summary || s.summary ? el('div', { class: 'summary' }, sp.summary || s.summary) : null,
-        body ? el('button', { class: 'link', onclick: () => body.classList.toggle('hidden') }, `Show transcript (${tp.line_count || lines.length} lines)`) : null,
+        body ? el('button', { class: 'link', onclick: () => body.classList.toggle('hidden') }, `Tap speaker / transcript (${tp.line_count || rawLines.length} lines)`) : null,
         body));
     }
     for (const r of transcripts) {
       if (usedTranscripts.has(r.id)) continue;
       let p = {};
       try { p = JSON.parse(r.payload_json || '{}'); } catch { /* keep empty */ }
-      const lines = (p.transcript || []).map((l) => el('div', {}, el('span', { class: 'ln-time' }, l.time), ' ', el('span', { class: 'ln-who' }, l.speaker), ': ', l.text));
-      const body = el('div', { class: 'transcript hidden' }, lines);
+      const rawLines = p.transcript || [];
+      const { chips, box: transcriptBox } = buildSpeakerTranscript(rawLines, null, () => {});
+      const body = el('div', { class: 'hidden' }, chips, transcriptBox);
       items.push(el('div', { class: 'item' },
         el('strong', {}, p.meeting_title || r.title),
         el('div', { class: 'sub' }, `${p.due_date || ''} ${p.hour_slot || ''} · ${(p.participants || []).join(', ')}`),
-        el('button', { class: 'link', onclick: () => body.classList.toggle('hidden') }, `Show transcript (${p.line_count || lines.length} lines)`),
+        el('button', { class: 'link', onclick: () => body.classList.toggle('hidden') }, `Tap speaker / transcript (${p.line_count || rawLines.length} lines)`),
         body));
     }
     list.replaceChildren(...items);
