@@ -60,11 +60,12 @@ class AuraApiClient(context: Context) {
             }
 
             var lastErr: Exception? = null
-            for (attempt in 0..1) {
+            for (attempt in 0..3) {
                 try {
+                    var shouldRetry = false
                     client.newCall(reqBuilder.build()).execute().use { resp ->
-                        if ((resp.code == 502 || resp.code == 503 || resp.code == 504) && attempt == 0) {
-                            kotlinx.coroutines.delay(1500)
+                        if ((resp.code == 502 || resp.code == 503 || resp.code == 504) && attempt < 3) {
+                            shouldRetry = true
                             return@use
                         }
                         val raw = resp.body?.string() ?: "{}"
@@ -77,9 +78,13 @@ class AuraApiClient(context: Context) {
                         }
                         return@withContext parsed.getAsJsonObject("data") ?: JsonObject()
                     }
+                    if (shouldRetry) {
+                        kotlinx.coroutines.delay(2000L * (attempt + 1))
+                        continue
+                    }
                 } catch (e: java.io.IOException) {
                     lastErr = e
-                    if (attempt == 0) kotlinx.coroutines.delay(1500) else throw e
+                    if (attempt < 3) kotlinx.coroutines.delay(2000L * (attempt + 1)) else throw e
                 }
             }
             throw (lastErr ?: IllegalStateException("Server waking up (502), please retry"))
