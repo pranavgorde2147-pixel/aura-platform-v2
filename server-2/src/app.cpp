@@ -6,8 +6,10 @@
 #include "aura/validator.hpp"
 #include "server2/ai_provider.hpp"
 
+#include <chrono>
 #include <ctime>
 #include <future>
+#include <thread>
 
 namespace aura::server2 {
 
@@ -230,10 +232,11 @@ void Server2App::setup_routes() {
     auto starts_with_harness = [](const std::string& s) {
       size_t i = 0;
       while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-      if (s.size() - i < 8) return false;
+      if (i < s.size() && s[i] == '/') ++i;
+      if (s.size() - i < 7) return false;
       std::string p;
-      for (size_t k = 0; k < 8; ++k) p.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(s[i + k]))));
-      return p == "harness:";
+      for (size_t k = 0; k < 8 && i + k < s.size(); ++k) p.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(s[i + k]))));
+      return p == "harness:" || p.rfind("harness ", 0) == 0 || p == "harness";
     };
     const bool harness_mode = starts_with_harness(user_message);
     std::string local_time = body.value("local_time", current_ist_timestamp());
@@ -294,10 +297,18 @@ void Server2App::setup_routes() {
     nlohmann::json pending_confirmation = nlohmann::json::object();
     std::string final_reply;
 
-    const int max_steps = harness_mode ? 5 : 3;
+    const int max_steps = harness_mode ? 8 : 4;
     for (int step = 0; step < max_steps; ++step) {
       auto p_res = provider->chat(pcfg, history, schemas);
+      if (!p_res.ok && (p_res.http_status == 429 || p_res.http_status >= 500)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        p_res = provider->chat(pcfg, history, schemas);
+      }
       if (!p_res.ok) {
+        if (!executed_tools.empty()) {
+          final_reply = "Executed " + std::to_string(executed_tools.size()) + " harness tool operation(s), but final summary failed: " + p_res.error_message;
+          break;
+        }
         res.status = p_res.http_status;
         res.set_content(make_error(p_res.error_code, p_res.error_message).dump(), "application/json");
         return;
@@ -330,6 +341,17 @@ void Server2App::setup_routes() {
           pending_confirmation = t_res.pending_confirmation;
         }
         history.push_back({"tool", tool_payload.dump(), tc.id, tc.name, {}});
+      }
+    }
+
+    if (final_reply.empty() && !executed_tools.empty()) {
+      auto sum_res = provider->chat(pcfg, history, {});
+      if (sum_res.ok && !sum_res.assistant_text.empty()) {
+        final_reply = sum_res.assistant_text;
+      } else {
+        int ok_cnt = 0;
+        for (const auto& ex : executed_tools) if (ex.value("ok", false)) ok_cnt++;
+        final_reply = "Harness completed " + std::to_string(ok_cnt) + "/" + std::to_string(executed_tools.size()) + " tool operations.";
       }
     }
 

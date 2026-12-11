@@ -113,12 +113,13 @@ namespace {
 bool is_harness_request(const std::string& req) {
   size_t i = 0;
   while (i < req.size() && std::isspace(static_cast<unsigned char>(req[i]))) ++i;
-  if (req.size() - i < 8) return false;
+  if (i < req.size() && req[i] == '/') ++i;
+  if (req.size() - i < 7) return false;
   std::string prefix;
-  for (size_t k = 0; k < 8; ++k) {
+  for (size_t k = 0; k < 8 && i + k < req.size(); ++k) {
     prefix.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(req[i + k]))));
   }
-  return prefix == "harness:";
+  return prefix == "harness:" || prefix.rfind("harness ", 0) == 0 || prefix == "harness";
 }
 }  // namespace
 
