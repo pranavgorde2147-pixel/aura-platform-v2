@@ -12,7 +12,7 @@ RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DAURA_BUILD_TESTS=OFF \
 
 FROM debian:bookworm-slim
 RUN apt-get -o Acquire::ForceIPv4=true update && apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
-    libpq5 libsqlite3-0 libcurl4 libssl3 ca-certificates \
+    libpq5 libsqlite3-0 libcurl4 libssl3 ca-certificates python3 poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /src/build/server-1/aura_server1 /app/aura_server1

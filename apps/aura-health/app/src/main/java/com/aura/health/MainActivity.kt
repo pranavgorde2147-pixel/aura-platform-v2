@@ -83,7 +83,7 @@ data class HealthChatMsg(
     val text: String
 )
 
-enum class HealthDest { CHAT, WELLNESS, MEDS }
+enum class HealthDest { CHAT, WELLNESS, MEDS, NOTEBOOKS }
 
 class HealthClient(context: Context) {
     private val prefs = context.getSharedPreferences("aura_health_prefs", Context.MODE_PRIVATE)
@@ -337,6 +337,7 @@ fun HealthMainShell(client: HealthClient, onLogout: () -> Unit) {
                     Spacer(Modifier.weight(1f))
                     HorizontalDivider(color = HealthColors.Border)
                     Spacer(Modifier.height(8.dp))
+                    HealthDrawerRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { dest = HealthDest.NOTEBOOKS; scope.launch { drawerState.close() } })
                     HealthDrawerRow(Icons.Default.Logout, "Log out", onClick = onLogout)
                 }
             }
@@ -352,6 +353,7 @@ fun HealthMainShell(client: HealthClient, onLogout: () -> Unit) {
             )
             HealthDest.WELLNESS -> HealthWellnessScreen(client = client, onBack = { dest = HealthDest.CHAT })
             HealthDest.MEDS -> HealthMedsScreen(client = client, docs = docs, onRefresh = { refreshDocs() }, onBack = { dest = HealthDest.CHAT })
+            HealthDest.NOTEBOOKS -> AuraNotebooksScreen(baseUrl = client.baseUrl, token = client.token, sourceApp = "aura_health", onBack = { dest = HealthDest.CHAT })
         }
     }
 }

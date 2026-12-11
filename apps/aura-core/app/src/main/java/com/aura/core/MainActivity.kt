@@ -73,7 +73,7 @@ data class CoreChatThread(
 )
 
 enum class CoreDestination {
-    CHAT, VAULT, ECOSYSTEM, MEMORIES, SETTINGS
+    CHAT, VAULT, ECOSYSTEM, MEMORIES, NOTEBOOKS, SETTINGS
 }
 
 class MainActivity : ComponentActivity() {
@@ -440,6 +440,12 @@ fun ChatGptMainShell(api: AuraApiClient, onLogout: () -> Unit) {
                 api = api,
                 onBack = { destination = CoreDestination.CHAT }
             )
+            CoreDestination.NOTEBOOKS -> AuraNotebooksScreen(
+                baseUrl = api.baseUrl,
+                token = api.token ?: "",
+                sourceApp = "aura_core",
+                onBack = { destination = CoreDestination.CHAT }
+            )
             CoreDestination.SETTINGS -> SettingsScreen(
                 api = api,
                 onBack = { destination = CoreDestination.CHAT },
@@ -520,6 +526,7 @@ fun ChatGptDrawer(
         DrawerActionRow(Icons.Default.Lock, "Special Document Vault", onClick = { onNavigate(CoreDestination.VAULT) })
         DrawerActionRow(Icons.Default.GridView, "Ecosystem & Permissions", onClick = { onNavigate(CoreDestination.ECOSYSTEM) })
         DrawerActionRow(Icons.Default.Psychology, "Brain Memories", onClick = { onNavigate(CoreDestination.MEMORIES) })
+        DrawerActionRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { onNavigate(CoreDestination.NOTEBOOKS) })
         DrawerActionRow(Icons.Default.Settings, "AI & Account Settings", onClick = { onNavigate(CoreDestination.SETTINGS) })
 
         HorizontalDivider(color = AuraColors.Border, modifier = Modifier.padding(vertical = 10.dp))

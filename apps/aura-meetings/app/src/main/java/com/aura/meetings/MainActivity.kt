@@ -143,6 +143,13 @@ fun MeetingsShell(client: MeetingsClient, onLogout: () -> Unit) {
                 )
 
                 Spacer(Modifier.weight(1f))
+                NavigationDrawerItem(
+                    label = { Text("Notebooks & Offline OCR", color = MeetingsColors.Text) },
+                    icon = { Icon(Icons.Default.Book, null, tint = MeetingsColors.Mint) },
+                    selected = dest == MeetingsDest.NOTEBOOKS,
+                    onClick = { dest = MeetingsDest.NOTEBOOKS; scope.launch { drawerState.close() } },
+                    colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent)
+                )
                 HorizontalDivider(color = MeetingsColors.Border)
                 NavigationDrawerItem(
                     label = { Text("Sign Out", color = MeetingsColors.Coral) },
@@ -186,6 +193,12 @@ fun MeetingsShell(client: MeetingsClient, onLogout: () -> Unit) {
             }
             MeetingsDest.EXTENSION -> ChromeExtensionScreen(
                 client = client,
+                onBack = { dest = MeetingsDest.CHAT }
+            )
+            MeetingsDest.NOTEBOOKS -> AuraNotebooksScreen(
+                baseUrl = client.baseUrl,
+                token = client.token,
+                sourceApp = "aura_meetings",
                 onBack = { dest = MeetingsDest.CHAT }
             )
         }

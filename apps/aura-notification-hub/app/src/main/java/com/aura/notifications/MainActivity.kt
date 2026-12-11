@@ -95,7 +95,7 @@ data class HubTask(
     val autoMarked: Boolean = false,
     val needsTime: Boolean = false
 )
-enum class HubDest { CHAT, TASKS, CALENDAR }
+enum class HubDest { CHAT, TASKS, CALENDAR, NOTEBOOKS }
 
 class HubClient(context: Context) {
     private val prefs = context.getSharedPreferences("aura_hub_prefs", Context.MODE_PRIVATE)
@@ -311,6 +311,7 @@ fun HubMainShell(client: HubClient, onLogout: () -> Unit) {
                     Spacer(Modifier.weight(1f))
                     HorizontalDivider(color = HubColors.Border)
                     Spacer(Modifier.height(8.dp))
+                    HubDrawerRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { dest = HubDest.NOTEBOOKS; scope.launch { drawerState.close() } })
                     HubDrawerRow(Icons.Default.Logout, "Log out", onClick = onLogout)
                 }
             }
@@ -325,6 +326,7 @@ fun HubMainShell(client: HubClient, onLogout: () -> Unit) {
             )
             HubDest.TASKS -> HubTasksScreen(client = client, notifications = notifications, onRefresh = { refresh() }, onBack = { dest = HubDest.CHAT })
             HubDest.CALENDAR -> HubCalendarScreen(client = client, onRefresh = { refresh() }, onBack = { dest = HubDest.CHAT })
+            HubDest.NOTEBOOKS -> AuraNotebooksScreen(baseUrl = client.baseUrl, token = client.token, sourceApp = "aura_notifications", onBack = { dest = HubDest.CHAT })
         }
     }
 }

@@ -188,8 +188,32 @@ void Server2App::setup_routes() {
     }
 
     // Construct real Personal Brain context from Server 3 (SpecialVault ONLY for AURA Core / Home)
-    bool include_special = (source_app == "aura_core" || source_app == "aura_home");
+    std::string notebook_id = body.value("notebook_id", "");
+    bool include_special = notebook_id.empty() && (source_app == "aura_core" || source_app == "aura_home");
     auto brain_ctx = brain_client_.build_brain_context(brain_id, user_id, user_message, include_special);
+    std::string notebook_env_prompt;
+    std::string notebook_title;
+    if (!notebook_id.empty()) {
+      nlohmann::json nb_records = nlohmann::json::array();
+      if (brain_ctx.contains("app_records") && brain_ctx["app_records"].is_array()) {
+        for (const auto& rec : brain_ctx["app_records"]) {
+          if (rec.value("app_id", "") != "aura_notebooks") continue;
+          auto p = nlohmann::json::parse(rec.value("payload_json", "{}"), nullptr, false);
+          if (p.is_discarded() || p.value("notebook_id", "") != notebook_id) continue;
+          if (rec.value("record_type", "") == "notebook") {
+            notebook_title = rec.value("title", "Notebook");
+            notebook_env_prompt = p.value("environment_prompt", "");
+          }
+          nb_records.push_back(rec);
+        }
+      }
+      brain_ctx = nlohmann::json{
+          {"notebook_id", notebook_id},
+          {"notebook_title", notebook_title},
+          {"notebook_environment", notebook_env_prompt},
+          {"notebook_sources", nb_records},
+      };
+    }
     auto starts_with_harness = [](const std::string& s) {
       size_t i = 0;
       while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
@@ -224,6 +248,12 @@ void Server2App::setup_routes() {
         "When asked about food, diet, or gym workouts, tailor advice to their stored medical reports, conditions, and medicine timings (clearly noting it is informational wellness guidance, not a substitute for a licensed physician).\n"
         "Active Source App: " +
         source_app +
+        (notebook_id.empty()
+             ? std::string("")
+             : std::string("\nISOLATED NOTEBOOK ENVIRONMENT ACTIVE (Notebook ID: " + notebook_id +
+                           ", Title: '" + notebook_title + "'). "
+                           "Answer STRICTLY using this Notebook's sources (`notebook_sources`) and custom environment instructions: '" +
+                           notebook_env_prompt + "'. Do not mix in data from other notebooks.\n")) +
         "\nCurrent Personal Brain Context (JSON):\n" +
         brain_ctx.dump();
 

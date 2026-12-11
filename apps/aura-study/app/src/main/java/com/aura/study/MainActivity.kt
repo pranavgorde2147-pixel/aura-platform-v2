@@ -118,7 +118,7 @@ data class FlashcardItem(
 )
 
 enum class StudyDest {
-    CHAT, SOURCES, STUDIO, GOALS
+    CHAT, SOURCES, STUDIO, GOALS, NOTEBOOKS
 }
 
 class StudyClient(context: Context) {
@@ -569,6 +569,12 @@ fun StudyMainShell(client: StudyClient, onLogout: () -> Unit) {
                 onIncrementStreak = { client.streakDays = client.streakDays + 1 },
                 onBack = { dest = StudyDest.CHAT }
             )
+            StudyDest.NOTEBOOKS -> AuraNotebooksScreen(
+                baseUrl = client.baseUrl,
+                token = client.token,
+                sourceApp = "aura_study",
+                onBack = { dest = StudyDest.CHAT }
+            )
         }
     }
 
@@ -659,6 +665,7 @@ fun StudyDrawer(
         StudyDrawerRow(Icons.Default.Description, "Sources & Study Material", onClick = { onNavigate(StudyDest.SOURCES) })
         StudyDrawerRow(Icons.Default.Style, "Flashcards & Pomodoro", onClick = { onNavigate(StudyDest.STUDIO) })
         StudyDrawerRow(Icons.Default.TrackChanges, "Goal Tracker Dashboard", onClick = { onNavigate(StudyDest.GOALS) })
+        StudyDrawerRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { onNavigate(StudyDest.NOTEBOOKS) })
 
         HorizontalDivider(color = StudyColors.Border, modifier = Modifier.padding(vertical = 10.dp))
         Text("NOTEBOOKS", color = StudyColors.Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))

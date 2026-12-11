@@ -1,6 +1,7 @@
 #include "server1/app.hpp"
 
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -1214,6 +1215,125 @@ void Server1App::setup_routes() {
                     15000);
                 send_upstream(res, resp);
               });
+
+  // Notebook Document/PPTX/PDF/Text Extractor (converts uploaded PPTX/DOCX/PDF/TXT into text & saves to isolated Notebook)
+  server_.Post("/api/notebooks/extract", [this](const httplib::Request& req, httplib::Response& res) {
+    auto ctx = authenticate_request(req, res);
+    if (!ctx) return;
+    if (ctx->brain_id.empty()) {
+      res.status = 409;
+      res.set_content(make_error("BRAIN_NOT_READY", "User Brain is not provisioned").dump(), "application/json");
+      return;
+    }
+
+    std::string filename = "document.txt";
+    std::string file_bytes;
+    std::string notebook_id;
+    std::string source_app = "aura_notebooks";
+
+    if (req.is_multipart_form_data() && req.has_file("file")) {
+      const auto& f = req.get_file_value("file");
+      filename = f.filename.empty() ? "document.txt" : f.filename;
+      file_bytes = f.content;
+      if (req.has_file("notebook_id")) notebook_id = req.get_file_value("notebook_id").content;
+      if (req.has_file("source_app")) source_app = req.get_file_value("source_app").content;
+    } else {
+      auto body = parse_body(req);
+      filename = body.value("filename", "note.txt");
+      file_bytes = body.value("text", "");
+      notebook_id = body.value("notebook_id", "");
+      source_app = body.value("source_app", "aura_notebooks");
+    }
+
+    if (file_bytes.empty()) {
+      res.status = 400;
+      res.set_content(make_error("EMPTY_FILE", "No file content provided").dump(), "application/json");
+      return;
+    }
+
+    std::string ext = std::filesystem::path(filename).extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+    std::string source_kind = ext.empty() ? "txt" : ext.substr(1);
+    std::string extracted;
+
+    if (ext == ".txt" || ext == ".md" || ext == ".csv" || ext == ".json" || ext == ".log" || ext.empty()) {
+      extracted = file_bytes;
+    } else {
+      std::string tmp_path = "/tmp/aura_nb_" + crypto::random_hex(8) + ext;
+      {
+        std::ofstream ofs(tmp_path, std::ios::binary);
+        ofs.write(file_bytes.data(), static_cast<std::streamsize>(file_bytes.size()));
+      }
+
+      std::string cmd;
+      if (ext == ".pptx" || ext == ".docx") {
+        cmd = "python3 -c \"import sys,zipfile,re,xml.etree.ElementTree as ET;"
+              "p=sys.argv[1];z=zipfile.ZipFile(p);"
+              "names=sorted([n for n in z.namelist() if re.match(r'^ppt/slides/slide\\d+\\.xml$',n)],"
+              "key=lambda s:int(re.search(r'(\\d+)',s).group(1)));"
+              "out=[];"
+              "\nfor i,n in enumerate(names,1):\n"
+              " root=ET.fromstring(z.read(n));"
+              " txt=' '.join(t.text for t in root.iter() if t.tag.endswith('}t') and t.text);"
+              " \n if txt.strip(): out.append(f'--- Slide {i} ---\\n'+txt.strip())\n"
+              "if not out and 'word/document.xml' in z.namelist():\n"
+              " root=ET.fromstring(z.read('word/document.xml'));"
+              " out=[' '.join(t.text for t in root.iter() if t.tag.endswith('}t') and t.text)];\n"
+              "print('\\n\\n'.join(out))\" '" + tmp_path + "' 2>/dev/null";
+      } else if (ext == ".pdf") {
+        cmd = "pdftotext '" + tmp_path + "' - 2>/dev/null";
+      } else {
+        cmd = "cat '" + tmp_path + "' 2>/dev/null";
+      }
+
+      FILE* pipe = popen(cmd.c_str(), "r");
+      if (pipe) {
+        char buf[4096];
+        while (fgets(buf, sizeof(buf), pipe) != nullptr) {
+          extracted += buf;
+        }
+        pclose(pipe);
+      }
+      std::error_code ec;
+      std::filesystem::remove(tmp_path, ec);
+    }
+
+    if (extracted.size() > 60000) extracted.resize(60000);
+    bool saved_to_notebook = false;
+    if (!notebook_id.empty() && !extracted.empty()) {
+      std::string preview = extracted.size() > 280 ? extracted.substr(0, 280) + "..." : extracted;
+      nlohmann::json rec = {
+          {"app_id", "aura_notebooks"},
+          {"record_type", "notebook_source"},
+          {"category", "Notebooks"},
+          {"title", filename},
+          {"summary", preview},
+          {"payload",
+           {{"notebook_id", notebook_id},
+            {"source_app", source_app},
+            {"source_kind", source_kind},
+            {"filename", filename},
+            {"extracted_text", extracted},
+            {"char_count", extracted.size()}}},
+      };
+      auto s3_resp = post_json_with_retry(
+          cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/app-records",
+          rec,
+          internal_headers(*ctx, "aura_notebooks"),
+          45000);
+      saved_to_notebook = s3_resp.ok();
+    }
+
+    res.status = 200;
+    res.set_content(
+        make_ok({{"filename", filename},
+                 {"source_kind", source_kind},
+                 {"extracted_text", extracted},
+                 {"char_count", extracted.size()},
+                 {"saved_to_notebook", saved_to_notebook}})
+            .dump(),
+        "application/json");
+  });
 
   setup_static_frontend();
 }

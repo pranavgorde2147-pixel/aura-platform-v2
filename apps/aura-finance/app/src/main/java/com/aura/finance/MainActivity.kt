@@ -77,7 +77,7 @@ object FinanceColors {
 }
 
 data class FinanceChatMsg(val id: String = UUID.randomUUID().toString(), val isUser: Boolean, val text: String)
-enum class FinanceDest { CHAT, EXPENSES, RECEIPTS }
+enum class FinanceDest { CHAT, EXPENSES, RECEIPTS, NOTEBOOKS }
 
 class FinanceClient(context: Context) {
     private val prefs = context.getSharedPreferences("aura_finance_prefs", Context.MODE_PRIVATE)
@@ -305,6 +305,7 @@ fun FinanceMainShell(client: FinanceClient, onLogout: () -> Unit) {
                     Spacer(Modifier.weight(1f))
                     HorizontalDivider(color = FinanceColors.Border)
                     Spacer(Modifier.height(8.dp))
+                    FinanceDrawerRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { dest = FinanceDest.NOTEBOOKS; scope.launch { drawerState.close() } })
                     FinanceDrawerRow(Icons.Default.Logout, "Log out", onClick = onLogout)
                 }
             }
@@ -319,6 +320,7 @@ fun FinanceMainShell(client: FinanceClient, onLogout: () -> Unit) {
             )
             FinanceDest.EXPENSES -> FinanceExpensesScreen(client = client, records = records, onRefresh = { refresh() }, onBack = { dest = FinanceDest.CHAT })
             FinanceDest.RECEIPTS -> FinanceReceiptsScreen(client = client, docs = receipts, onRefresh = { refresh() }, onBack = { dest = FinanceDest.CHAT })
+            FinanceDest.NOTEBOOKS -> AuraNotebooksScreen(baseUrl = client.baseUrl, token = client.token, sourceApp = "aura_finance", onBack = { dest = FinanceDest.CHAT })
         }
     }
 }

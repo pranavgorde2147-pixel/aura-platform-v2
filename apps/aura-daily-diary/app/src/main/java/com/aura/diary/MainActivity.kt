@@ -93,7 +93,7 @@ data class DiaryChatMsg(
     val text: String
 )
 
-enum class DiaryDest { CHAT, CALENDAR, VOICE }
+enum class DiaryDest { CHAT, CALENDAR, VOICE, NOTEBOOKS }
 
 class DiaryClient(context: Context) {
     private val prefs = context.getSharedPreferences("aura_diary_prefs", Context.MODE_PRIVATE)
@@ -408,6 +408,7 @@ fun DiaryMainShell(client: DiaryClient, onLogout: () -> Unit) {
                     Spacer(Modifier.weight(1f))
                     HorizontalDivider(color = DiaryColors.Border)
                     Spacer(Modifier.height(8.dp))
+                    DiaryDrawerRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { dest = DiaryDest.NOTEBOOKS; scope.launch { drawerState.close() } })
                     DiaryDrawerRow(Icons.Default.Logout, "Log out", onClick = onLogout)
                 }
             }
@@ -431,6 +432,12 @@ fun DiaryMainShell(client: DiaryClient, onLogout: () -> Unit) {
             DiaryDest.VOICE -> DiaryVoiceScreen(
                 client = client,
                 onRefresh = { refreshRecords() },
+                onBack = { dest = DiaryDest.CHAT }
+            )
+            DiaryDest.NOTEBOOKS -> AuraNotebooksScreen(
+                baseUrl = client.baseUrl,
+                token = client.token,
+                sourceApp = "aura_diary",
                 onBack = { dest = DiaryDest.CHAT }
             )
         }

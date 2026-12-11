@@ -77,7 +77,7 @@ object TravelColors {
 }
 
 data class TravelChatMsg(val id: String = UUID.randomUUID().toString(), val isUser: Boolean, val text: String)
-enum class TravelDest { CHAT, TRIPS, VAULT }
+enum class TravelDest { CHAT, TRIPS, VAULT, NOTEBOOKS }
 
 class TravelClient(context: Context) {
     private val prefs = context.getSharedPreferences("aura_travel_prefs", Context.MODE_PRIVATE)
@@ -305,6 +305,7 @@ fun TravelMainShell(client: TravelClient, onLogout: () -> Unit) {
                     Spacer(Modifier.weight(1f))
                     HorizontalDivider(color = TravelColors.Border)
                     Spacer(Modifier.height(8.dp))
+                    TravelDrawerRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { dest = TravelDest.NOTEBOOKS; scope.launch { drawerState.close() } })
                     TravelDrawerRow(Icons.Default.Logout, "Log out", onClick = onLogout)
                 }
             }
@@ -319,6 +320,7 @@ fun TravelMainShell(client: TravelClient, onLogout: () -> Unit) {
             )
             TravelDest.TRIPS -> TravelTripsScreen(client = client, records = records, onRefresh = { refresh() }, onBack = { dest = TravelDest.CHAT })
             TravelDest.VAULT -> TravelVaultScreen(client = client, docs = docs, onRefresh = { refresh() }, onBack = { dest = TravelDest.CHAT })
+            TravelDest.NOTEBOOKS -> AuraNotebooksScreen(baseUrl = client.baseUrl, token = client.token, sourceApp = "aura_travel", onBack = { dest = TravelDest.CHAT })
         }
     }
 }
