@@ -1092,18 +1092,24 @@ void Server1App::setup_routes() {
                                   "application/json");
                   return;
                 }
-                auto recs = HttpClient::get(
+                auto recs = request_with_retry(
+                    "GET",
                     cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/app-records?app_id=" + app_id,
+                    "",
                     internal_headers(*ctx, app_id),
-                    15000);
-                auto notifs = HttpClient::get(
+                    45000);
+                auto notifs = request_with_retry(
+                    "GET",
                     cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/app-records?app_id=aura_notifications",
+                    "",
                     internal_headers(*ctx, app_id),
-                    15000);
-                auto prefs = HttpClient::get(
+                    45000);
+                auto prefs = request_with_retry(
+                    "GET",
                     cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/preferences",
+                    "",
                     internal_headers(*ctx, app_id),
-                    15000);
+                    45000);
                 res.status = 200;
                 res.set_content(
                     make_ok({

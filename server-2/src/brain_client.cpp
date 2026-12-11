@@ -24,14 +24,14 @@ HttpResponse BrainClient::get(const std::string& path,
                               bool exclude_special) const {
   auto h = headers(user_id, actor);
   if (exclude_special) h["X-Aura-Exclude-Special"] = "1";
-  return HttpClient::get(server3_url_ + path, h, 15000);
+  return HttpClient::get(server3_url_ + path, h, 45000);
 }
 
 HttpResponse BrainClient::post_json(const std::string& path,
                                     const std::string& user_id,
                                     const nlohmann::json& body,
                                     const std::string& actor) const {
-  return HttpClient::post_json(server3_url_ + path, body, headers(user_id, actor), 20000);
+  return HttpClient::post_json(server3_url_ + path, body, headers(user_id, actor), 45000);
 }
 
 HttpResponse BrainClient::put_json(const std::string& path,
@@ -40,13 +40,13 @@ HttpResponse BrainClient::put_json(const std::string& path,
                                    const std::string& actor) const {
   auto h = headers(user_id, actor);
   h["Content-Type"] = "application/json";
-  return HttpClient::request("PUT", server3_url_ + path, body.dump(), h, 20000);
+  return HttpClient::request("PUT", server3_url_ + path, body.dump(), h, 45000);
 }
 
 HttpResponse BrainClient::del(const std::string& path,
                               const std::string& user_id,
                               const std::string& actor) const {
-  return HttpClient::del(server3_url_ + path, headers(user_id, actor), 15000);
+  return HttpClient::del(server3_url_ + path, headers(user_id, actor), 45000);
 }
 
 nlohmann::json BrainClient::build_brain_context(const std::string& brain_id,

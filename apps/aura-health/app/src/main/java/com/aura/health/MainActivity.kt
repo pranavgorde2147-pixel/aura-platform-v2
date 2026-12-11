@@ -648,10 +648,21 @@ fun HealthWellnessScreen(client: HealthClient, onBack: () -> Unit) {
                         onClick = {
                             scope.launch {
                                 runCatching {
+                                    val summaryText = "Water: ${water}ml, Steps: $steps, Sleep: ${sleepHours}h${if (workout.isNotBlank()) ", Workout: $workout" else ""}"
                                     client.request("POST", "/api/apps/records", mapOf(
+                                        "app_id" to "aura_health",
                                         "record_type" to "health_log",
-                                        "title" to "Sleep ${sleepHours}h • $workout",
-                                        "content" to "Water: ${water}ml, Steps: $steps, Sleep: ${sleepHours}h"
+                                        "category" to "Health",
+                                        "title" to "Sleep ${sleepHours}h • ${workout.ifBlank { "Daily Check-in" }}",
+                                        "summary" to summaryText,
+                                        "payload" to mapOf(
+                                            "water_ml" to water,
+                                            "steps" to steps,
+                                            "sleep_hours" to sleepHours,
+                                            "workout" to workout,
+                                            "details" to summaryText,
+                                            "status" to "logged"
+                                        )
                                     ))
                                     status = "Synced wellness log to AURA"
                                 }.onFailure { status = it.message ?: "Sync failed" }

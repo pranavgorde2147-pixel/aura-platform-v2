@@ -580,7 +580,19 @@ fun TravelTripsScreen(client: TravelClient, records: List<JsonObject>, onRefresh
                             onClick = {
                                 scope.launch {
                                     runCatching {
-                                        client.request("POST", "/api/apps/records", mapOf("record_type" to "trip", "title" to title.trim(), "record_date" to date.trim().ifBlank { "2026-12-10" }, "content" to notes.trim()))
+                                        val tripDate = date.trim().ifBlank { "2026-12-10" }
+                                        client.request("POST", "/api/apps/records", mapOf(
+                                            "app_id" to "aura_travel",
+                                            "record_type" to "trip",
+                                            "category" to "Travel",
+                                            "title" to title.trim(),
+                                            "summary" to notes.trim().ifBlank { "Trip on $tripDate" },
+                                            "payload" to mapOf(
+                                                "due_date" to tripDate,
+                                                "details" to notes.trim(),
+                                                "status" to "planned"
+                                            )
+                                        ))
                                         title = ""; date = ""; notes = ""; status = "Trip saved"; onRefresh()
                                     }.onFailure { status = it.message ?: "Save failed" }
                                 }
@@ -594,7 +606,9 @@ fun TravelTripsScreen(client: TravelClient, records: List<JsonObject>, onRefresh
             items(records) { r ->
                 val id = r.get("id")?.asString ?: ""
                 val rTitle = r.get("title")?.asString ?: "Trip"
-                val rContent = r.get("content")?.asString ?: ""
+                val rPayload = runCatching { com.google.gson.Gson().fromJson(r.get("payload_json")?.asString ?: "{}", JsonObject::class.java) }.getOrNull()
+                val rDate = rPayload?.get("due_date")?.asString ?: ""
+                val rContent = listOf(rDate, r.get("summary")?.asString ?: r.get("content")?.asString ?: "").filter { it.isNotBlank() }.joinToString(" • ")
                 Card(colors = CardDefaults.cardColors(containerColor = TravelColors.Surface), border = BorderStroke(1.dp, TravelColors.Border)) {
                     Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {

@@ -596,6 +596,20 @@ fun FinanceExpensesScreen(client: FinanceClient, records: List<JsonObject>, onRe
                     }
                 }
             }
+            val totalSpent = records.sumOf { r ->
+                val p = runCatching { com.google.gson.Gson().fromJson(r.get("payload_json")?.asString ?: "{}", JsonObject::class.java) }.getOrNull()
+                p?.get("amount")?.asDouble ?: r.get("amount")?.asDouble ?: 0.0
+            }
+            if (records.isNotEmpty()) {
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = FinanceColors.SurfaceAlt), border = BorderStroke(1.dp, FinanceColors.Emerald)) {
+                        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Total Tracked Expenses", color = FinanceColors.Muted, fontSize = 13.sp)
+                            Text("₹${String.format("%.2f", totalSpent)}", color = FinanceColors.Mint, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        }
+                    }
+                }
+            }
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = FinanceColors.Surface), border = BorderStroke(1.dp, FinanceColors.Border)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -610,7 +624,21 @@ fun FinanceExpensesScreen(client: FinanceClient, records: List<JsonObject>, onRe
                                 scope.launch {
                                     runCatching {
                                         val num = amount.toDoubleOrNull() ?: 0.0
-                                        client.request("POST", "/api/apps/records", mapOf("record_type" to "expense", "title" to title.trim(), "category" to category.trim(), "amount" to num, "content" to "₹$num • ${category.trim()}"))
+                                        val cat = category.trim().ifBlank { "General" }
+                                        val summaryText = "₹$num • $cat"
+                                        client.request("POST", "/api/apps/records", mapOf(
+                                            "app_id" to "aura_finance",
+                                            "record_type" to "expense",
+                                            "category" to "Finance",
+                                            "title" to title.trim(),
+                                            "summary" to summaryText,
+                                            "payload" to mapOf(
+                                                "amount" to num,
+                                                "expense_category" to cat,
+                                                "details" to summaryText,
+                                                "status" to "logged"
+                                            )
+                                        ))
                                         title = ""; amount = ""; status = "Expense added"; onRefresh()
                                     }.onFailure { status = it.message ?: "Failed" }
                                 }
@@ -624,7 +652,8 @@ fun FinanceExpensesScreen(client: FinanceClient, records: List<JsonObject>, onRe
             items(records) { r ->
                 val id = r.get("id")?.asString ?: ""
                 val rTitle = r.get("title")?.asString ?: "Expense"
-                val rContent = r.get("content")?.asString ?: ""
+                val rContent = r.get("summary")?.asString?.takeIf { it.isNotBlank() }
+                    ?: r.get("content")?.asString ?: ""
                 Card(colors = CardDefaults.cardColors(containerColor = FinanceColors.Surface), border = BorderStroke(1.dp, FinanceColors.Border)) {
                     Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {

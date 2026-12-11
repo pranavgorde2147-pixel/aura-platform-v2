@@ -863,7 +863,7 @@ fun HubTasksScreen(client: HubClient, notifications: List<JsonObject>, onRefresh
                                 if (nBody.isNotBlank()) Text(nBody, color = HubColors.Muted, fontSize = 12.sp)
                             }
                             if (id.isNotBlank()) {
-                                IconButton(onClick = { scope.launch { runCatching { client.request("DELETE", "/api/notifications/$id"); onRefresh() } } }) {
+                                IconButton(onClick = { scope.launch { runCatching { client.request("DELETE", "/api/apps/records/$id"); onRefresh() } } }) {
                                     Icon(Icons.Default.Done, null, tint = HubColors.Mint)
                                 }
                             }
@@ -1013,7 +1013,7 @@ suspend fun syncAllAppsToTasks(client: HubClient, context: Context): List<HubTas
     }
 
     // 2. Pull Daily Diary, Study, Tasks, Calendar & Travel events (e.g. "Tomorrow is DBMS exam")
-    listOf("aura_diary", "aura_daily_diary", "aura_study", "aura_tasks", "aura_calendar", "aura_notifications", "aura_notification_hub", "aura_travel").forEach { app ->
+    listOf("aura_diary", "aura_daily_diary", "aura_study", "aura_tasks", "aura_calendar", "aura_notifications", "aura_notification_hub", "aura_travel", "aura_meetings").forEach { app ->
         runCatching {
             val res = client.request("GET", "/api/apps/records?app_id=$app")
             client.parseArray(res, "records").forEach { r ->
