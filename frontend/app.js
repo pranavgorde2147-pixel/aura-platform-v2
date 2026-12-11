@@ -747,9 +747,11 @@ if ($('btn-meeting-ask')) {
         body: JSON.stringify({
           message: q,
           source_app: 'aura_meetings',
+          conversation_id: state.meetingConvId || 0,
           local_time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }),
         }),
       });
+      state.meetingConvId = res.conversation_id || state.meetingConvId;
       $('meeting-reply').textContent = res.reply;
     } catch (err) {
       $('meeting-reply').textContent = `Error: ${err.message}`;
@@ -819,9 +821,11 @@ $('btn-doctor-ask').onclick = async () => {
       body: JSON.stringify({
         message: q,
         source_app: 'aura_health',
+        conversation_id: state.doctorConvId || 0,
         local_time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }),
       }),
     });
+    state.doctorConvId = res.conversation_id || state.doctorConvId;
     $('doctor-reply').textContent = res.reply;
   } catch (err) {
     $('doctor-reply').textContent = `Error: ${err.message}`;

@@ -1,5 +1,6 @@
 #include "server2/brain_client.hpp"
 
+#include <future>
 #include <sstream>
 
 namespace aura::server2 {
@@ -55,22 +56,41 @@ nlohmann::json BrainClient::build_brain_context(const std::string& brain_id,
                                                 bool include_special) const {
   nlohmann::json ctx = nlohmann::json::object();
 
-  auto summary = get("/internal/brains/" + brain_id + "/summary", user_id);
+  auto f_summary = std::async(std::launch::async, [&] {
+    return get("/internal/brains/" + brain_id + "/summary", user_id);
+  });
+  auto f_prefs = std::async(std::launch::async, [&] {
+    return get("/internal/brains/" + brain_id + "/preferences", user_id);
+  });
+  auto f_mems = std::async(std::launch::async, [&] {
+    return get("/internal/brains/" + brain_id + "/memories?limit=25", user_id, "ai_runtime", !include_special);
+  });
+  auto f_docs = std::async(std::launch::async, [&] {
+    return get("/internal/brains/" + brain_id + "/documents", user_id, "ai_runtime", !include_special);
+  });
+  auto f_timeline = std::async(std::launch::async, [&] {
+    return get("/internal/brains/" + brain_id + "/timeline?limit=12", user_id);
+  });
+  auto f_app_recs = std::async(std::launch::async, [&] {
+    return get("/internal/brains/" + brain_id + "/app-records", user_id);
+  });
+
+  auto summary = f_summary.get();
   if (summary.ok()) ctx["summary"] = summary.json_or_empty().value("data", nlohmann::json::object());
 
-  auto prefs = get("/internal/brains/" + brain_id + "/preferences", user_id);
+  auto prefs = f_prefs.get();
   if (prefs.ok()) ctx["preferences"] = prefs.json_or_empty()["data"].value("preferences", nlohmann::json::array());
 
-  auto mems = get("/internal/brains/" + brain_id + "/memories?limit=25", user_id, "ai_runtime", !include_special);
+  auto mems = f_mems.get();
   if (mems.ok()) ctx["recent_memories"] = mems.json_or_empty()["data"].value("memories", nlohmann::json::array());
 
-  auto docs = get("/internal/brains/" + brain_id + "/documents", user_id, "ai_runtime", !include_special);
+  auto docs = f_docs.get();
   if (docs.ok()) ctx["documents"] = docs.json_or_empty()["data"].value("documents", nlohmann::json::array());
 
-  auto timeline = get("/internal/brains/" + brain_id + "/timeline?limit=12", user_id);
+  auto timeline = f_timeline.get();
   if (timeline.ok()) ctx["timeline"] = timeline.json_or_empty()["data"].value("timeline", nlohmann::json::array());
 
-  auto app_recs = get("/internal/brains/" + brain_id + "/app-records", user_id);
+  auto app_recs = f_app_recs.get();
   if (app_recs.ok()) ctx["app_records"] = app_recs.json_or_empty()["data"].value("records", nlohmann::json::array());
 
   return ctx;

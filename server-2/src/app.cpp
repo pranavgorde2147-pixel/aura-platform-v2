@@ -7,6 +7,7 @@
 #include "server2/ai_provider.hpp"
 
 #include <ctime>
+#include <future>
 
 namespace aura::server2 {
 
@@ -187,17 +188,27 @@ void Server2App::setup_routes() {
       return;
     }
 
-    // Construct real Personal Brain context from Server 3 (SpecialVault ONLY for AURA Core / Home)
+    // Construct real Personal Brain context & fetch conversation history in parallel
     std::string notebook_id = body.value("notebook_id", "");
     bool include_special = notebook_id.empty() && (source_app == "aura_core" || source_app == "aura_home");
-    auto brain_ctx = brain_client_.build_brain_context(brain_id, user_id, user_message, include_special);
+    std::future<HttpResponse> f_prev;
+    if (conversation_id > 0) {
+      f_prev = std::async(std::launch::async, [&] {
+        return brain_client_.get(
+            "/internal/brains/" + brain_id + "/conversations/" + std::to_string(conversation_id) + "/messages",
+            user_id);
+      });
+    }
+
+    nlohmann::json brain_ctx = nlohmann::json::object();
     std::string notebook_env_prompt;
     std::string notebook_title;
     if (!notebook_id.empty()) {
+      auto nb_res = brain_client_.get("/internal/brains/" + brain_id + "/app-records?app_id=aura_notebooks", user_id);
       nlohmann::json nb_records = nlohmann::json::array();
-      if (brain_ctx.contains("app_records") && brain_ctx["app_records"].is_array()) {
-        for (const auto& rec : brain_ctx["app_records"]) {
-          if (rec.value("app_id", "") != "aura_notebooks") continue;
+      if (nb_res.ok()) {
+        auto recs = nb_res.json_or_empty()["data"].value("records", nlohmann::json::array());
+        for (const auto& rec : recs) {
           auto p = nlohmann::json::parse(rec.value("payload_json", "{}"), nullptr, false);
           if (p.is_discarded() || p.value("notebook_id", "") != notebook_id) continue;
           if (rec.value("record_type", "") == "notebook") {
@@ -213,6 +224,8 @@ void Server2App::setup_routes() {
           {"notebook_environment", notebook_env_prompt},
           {"notebook_sources", nb_records},
       };
+    } else {
+      brain_ctx = brain_client_.build_brain_context(brain_id, user_id, user_message, include_special);
     }
     auto starts_with_harness = [](const std::string& s) {
       size_t i = 0;
@@ -259,15 +272,15 @@ void Server2App::setup_routes() {
 
     std::vector<ChatMessage> history;
     history.push_back({"system", sys_prompt, "", "", {}});
-    if (conversation_id > 0) {
-      auto prev = brain_client_.get(
-          "/internal/brains/" + brain_id + "/conversations/" + std::to_string(conversation_id) + "/messages",
-          user_id);
+    if (conversation_id > 0 && f_prev.valid()) {
+      auto prev = f_prev.get();
       if (prev.ok()) {
         auto msgs = prev.json_or_empty()["data"].value("messages", nlohmann::json::array());
-        int start = std::max(0, static_cast<int>(msgs.size()) - 10);
+        int start = std::max(0, static_cast<int>(msgs.size()) - 20);
         for (size_t i = static_cast<size_t>(start); i < msgs.size(); ++i) {
-          history.push_back({msgs[i].value("role", "user"), msgs[i].value("content", ""), "", "", {}});
+          std::string role = msgs[i].value("role", "user");
+          if (role == "tool") continue;
+          history.push_back({role, msgs[i].value("content", ""), "", "", {}});
         }
       }
     }

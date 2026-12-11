@@ -331,12 +331,18 @@ $('btn-ask').onclick = async () => {
   if (!message) return;
   $('ask-reply').textContent = 'Asking AURA…';
   try {
+    const { askConvId = 0 } = await chrome.storage.local.get('askConvId');
+    const body = { source_app: 'aura_meetings', message, local_time: hm(Date.now()) };
+    if (askConvId > 0) body.conversation_id = askConvId;
     const { data } = await bg({
       type: 'API',
       path: '/api/brain/chat',
       method: 'POST',
-      body: { source_app: 'aura_meetings', message, local_time: hm(Date.now()) },
+      body,
     });
+    if (data && data.conversation_id > 0) {
+      await chrome.storage.local.set({ askConvId: data.conversation_id });
+    }
     $('ask-reply').textContent = data.reply || '(no reply)';
   } catch (e) {
     $('ask-reply').textContent = `Error: ${e.message}`;

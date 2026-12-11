@@ -213,8 +213,23 @@ fun AuraNotebooksScreen(
     var newEnvPrompt by remember { mutableStateOf("") }
     var quickOcrResult by remember { mutableStateOf("") }
 
-    var chatMsgs by remember { mutableStateOf<Map<String, List<NbChatMsg>>>(emptyMap()) }
-    var convIds by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    val nbPrefs = remember { context.getSharedPreferences("aura_notebooks_prefs", Context.MODE_PRIVATE) }
+    var chatMsgs by remember {
+        mutableStateOf(
+            runCatching {
+                val raw = nbPrefs.getString("nb_msgs_$sourceApp", null)
+                if (raw != null) gson.fromJson<Map<String, List<NbChatMsg>>>(raw, object : com.google.gson.reflect.TypeToken<Map<String, List<NbChatMsg>>>() {}.type) else null
+            }.getOrNull() ?: emptyMap()
+        )
+    }
+    var convIds by remember {
+        mutableStateOf(
+            runCatching {
+                val raw = nbPrefs.getString("nb_convs_$sourceApp", null)
+                if (raw != null) gson.fromJson<Map<String, Long>>(raw, object : com.google.gson.reflect.TypeToken<Map<String, Long>>() {}.type) else null
+            }.getOrNull() ?: emptyMap()
+        )
+    }
     var chatInput by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var expandedSourceId by remember { mutableStateOf<Long?>(null) }
@@ -512,12 +527,19 @@ fun AuraNotebooksScreen(
                                     val cId = convIds[nb.notebookId] ?: 0L
                                     if (cId > 0L) body["conversation_id"] = cId
                                     val res = api.request("POST", "/api/brain/chat", body)
-                                    res.get("conversation_id")?.asLong?.let { if (it > 0L) convIds = convIds + (nb.notebookId to it) }
+                                    res.get("conversation_id")?.asLong?.let {
+                                        if (it > 0L) {
+                                            convIds = convIds + (nb.notebookId to it)
+                                            nbPrefs.edit().putString("nb_convs_$sourceApp", gson.toJson(convIds)).apply()
+                                        }
+                                    }
                                     res.get("reply")?.asString ?: "No reply."
                                 }.onSuccess { reply ->
                                     chatMsgs = chatMsgs + (nb.notebookId to (next + NbChatMsg(false, reply)))
+                                    nbPrefs.edit().putString("nb_msgs_$sourceApp", gson.toJson(chatMsgs)).apply()
                                 }.onFailure { err ->
                                     chatMsgs = chatMsgs + (nb.notebookId to (next + NbChatMsg(false, "Error: ${err.message}")))
+                                    nbPrefs.edit().putString("nb_msgs_$sourceApp", gson.toJson(chatMsgs)).apply()
                                 }
                                 sending = false
                             }

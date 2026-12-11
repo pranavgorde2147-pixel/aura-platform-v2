@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <thread>
 
@@ -453,6 +454,11 @@ void Server1App::setup_routes() {
     std::string jwt = crypto::sign_jwt(
         {{"sub", user_id}, {"email", row.value("email", "")}, {"role", role}, {"brain_id", brain_id}},
         cfg_.jwt_secret);
+
+    std::thread([u2 = cfg_.server2_url, u3 = cfg_.server3_url]() {
+      HttpClient::get(u2 + "/health", {}, 5000);
+      HttpClient::get(u3 + "/health", {}, 5000);
+    }).detach();
 
     res.status = 200;
     res.set_content(
@@ -1093,24 +1099,33 @@ void Server1App::setup_routes() {
                                   "application/json");
                   return;
                 }
-                auto recs = request_with_retry(
-                    "GET",
-                    cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/app-records?app_id=" + app_id,
-                    "",
-                    internal_headers(*ctx, app_id),
-                    45000);
-                auto notifs = request_with_retry(
-                    "GET",
-                    cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/app-records?app_id=aura_notifications",
-                    "",
-                    internal_headers(*ctx, app_id),
-                    45000);
-                auto prefs = request_with_retry(
-                    "GET",
-                    cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/preferences",
-                    "",
-                    internal_headers(*ctx, app_id),
-                    45000);
+                auto f_recs = std::async(std::launch::async, [&] {
+                  return request_with_retry(
+                      "GET",
+                      cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/app-records?app_id=" + app_id,
+                      "",
+                      internal_headers(*ctx, app_id),
+                      45000);
+                });
+                auto f_notifs = std::async(std::launch::async, [&] {
+                  return request_with_retry(
+                      "GET",
+                      cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/app-records?app_id=aura_notifications",
+                      "",
+                      internal_headers(*ctx, app_id),
+                      45000);
+                });
+                auto f_prefs = std::async(std::launch::async, [&] {
+                  return request_with_retry(
+                      "GET",
+                      cfg_.server3_url + "/internal/brains/" + ctx->brain_id + "/preferences",
+                      "",
+                      internal_headers(*ctx, app_id),
+                      45000);
+                });
+                auto recs = f_recs.get();
+                auto notifs = f_notifs.get();
+                auto prefs = f_prefs.get();
                 res.status = 200;
                 res.set_content(
                     make_ok({
