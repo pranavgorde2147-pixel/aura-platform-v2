@@ -93,7 +93,7 @@ data class DiaryChatMsg(
     val text: String
 )
 
-enum class DiaryDest { CHAT, CALENDAR, VOICE, NOTEBOOKS }
+enum class DiaryDest { CHAT, CALENDAR, VOICE, NOTEBOOKS, PRO_HUB }
 
 class DiaryClient(context: Context) {
     private val prefs = context.getSharedPreferences("aura_diary_prefs", Context.MODE_PRIVATE)
@@ -259,6 +259,7 @@ class DiaryClient(context: Context) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        trySyncSsoAuth(applicationContext, "aura_diary_prefs")
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -409,6 +410,7 @@ fun DiaryMainShell(client: DiaryClient, onLogout: () -> Unit) {
                     HorizontalDivider(color = DiaryColors.Border)
                     Spacer(Modifier.height(8.dp))
                     DiaryDrawerRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { dest = DiaryDest.NOTEBOOKS; scope.launch { drawerState.close() } })
+                    DiaryDrawerRow(Icons.Default.AutoAwesome, "AURA Pro Hub (Stream • Voice)", highlight = true, onClick = { dest = DiaryDest.PRO_HUB; scope.launch { drawerState.close() } })
                     DiaryDrawerRow(Icons.Default.Logout, "Log out", onClick = onLogout)
                 }
             }
@@ -438,6 +440,13 @@ fun DiaryMainShell(client: DiaryClient, onLogout: () -> Unit) {
                 baseUrl = client.baseUrl,
                 token = client.token,
                 sourceApp = "aura_diary",
+                onBack = { dest = DiaryDest.CHAT }
+            )
+            DiaryDest.PRO_HUB -> AuraProHubScreen(
+                baseUrl = client.baseUrl,
+                token = client.token,
+                sourceApp = "aura_diary",
+                appLabel = "AURA Daily Diary",
                 onBack = { dest = DiaryDest.CHAT }
             )
         }

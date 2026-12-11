@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+        <queries>
+        <package android:name="com.aura.core" />
+        <package android:name="com.aura.diary" />
+        <package android:name="com.aura.finance" />
+        <package android:name="com.aura.health" />
+        <package android:name="com.aura.meetings" />
+        <package android:name="com.aura.notifications" />
+        <package android:name="com.aura.study" />
+        <package android:name="com.aura.travel" />
+    </queries>
     <application
         android:allowBackup="true"
         android:label="AURA Health"
@@ -12,6 +22,23 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+                    <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/*" />
+            </intent-filter>
         </activity>
+            <receiver
+            android:name=".AuraQuickWidgetProvider"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/aura_widget_info" />
+        </receiver>
     </application>
 </manifest>

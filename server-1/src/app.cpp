@@ -897,6 +897,81 @@ void Server1App::setup_routes() {
     send_upstream(res, s2);
   });
 
+  server_.Post("/api/brain/chat/stream", [this](const httplib::Request& req, httplib::Response& res) {
+    auto ctx = authenticate_request(req, res);
+    if (!ctx) return;
+    auto body = parse_body(req);
+    nlohmann::json prov_cfg = nlohmann::json::object();
+    auto q = db_.query(
+        "SELECT provider, model, base_url, encrypted_api_key FROM ai_provider_configs WHERE user_id = $1 LIMIT 1;",
+        {ctx->user_id});
+    if (q.ok && !q.rows.empty()) prov_cfg = q.rows[0];
+    body["provider_config"] = prov_cfg;
+    auto s2 = post_json_with_retry(
+        cfg_.server2_url + "/internal/ai/chat", body, internal_headers(*ctx, "ai_runtime"), 120000);
+    if (!s2.error_message.empty() || !s2.ok()) {
+      send_upstream(res, s2);
+      return;
+    }
+    auto j = s2.json_or_empty();
+    auto data = j.value("data", nlohmann::json::object());
+    std::string reply = data.value("reply", "");
+    res.status = 200;
+    res.set_header("Cache-Control", "no-cache");
+    res.set_chunked_content_provider(
+        "text/event-stream",
+        [reply, data, pos = size_t{0}, sent_done = false](size_t, httplib::DataSink& sink) mutable -> bool {
+          if (pos < reply.size()) {
+            size_t end = std::min(reply.size(), pos + 24);
+            while (end < reply.size() && (static_cast<unsigned char>(reply[end]) & 0xC0) == 0x80) ++end;
+            std::string chunk = "data: " + nlohmann::json{{"delta", reply.substr(pos, end - pos)}}.dump() + "\n\n";
+            sink.write(chunk.data(), chunk.size());
+            pos = end;
+            std::this_thread::sleep_for(std::chrono::milliseconds(12));
+            return true;
+          }
+          if (!sent_done) {
+            nlohmann::json done_evt = data;
+            done_evt["done"] = true;
+            std::string tail = "data: " + done_evt.dump() + "\n\n";
+            sink.write(tail.data(), tail.size());
+            sent_done = true;
+            sink.done();
+            return false;
+          }
+          return false;
+        });
+  });
+
+  server_.Get("/api/brain/briefing", [this](const httplib::Request& req, httplib::Response& res) {
+    auto ctx = authenticate_request(req, res);
+    if (!ctx) return;
+    nlohmann::json prov_cfg = nlohmann::json::object();
+    auto q = db_.query(
+        "SELECT provider, model, base_url, encrypted_api_key FROM ai_provider_configs WHERE user_id = $1 LIMIT 1;",
+        {ctx->user_id});
+    if (q.ok && !q.rows.empty()) prov_cfg = q.rows[0];
+    nlohmann::json body = {{"provider_config", prov_cfg}};
+    auto s2 = post_json_with_retry(
+        cfg_.server2_url + "/internal/ai/briefing", body, internal_headers(*ctx, "aura_briefing"), 120000);
+    send_upstream(res, s2);
+  });
+
+  server_.Post("/api/notebooks/generate-study", [this](const httplib::Request& req, httplib::Response& res) {
+    auto ctx = authenticate_request(req, res);
+    if (!ctx) return;
+    auto body = parse_body(req);
+    nlohmann::json prov_cfg = nlohmann::json::object();
+    auto q = db_.query(
+        "SELECT provider, model, base_url, encrypted_api_key FROM ai_provider_configs WHERE user_id = $1 LIMIT 1;",
+        {ctx->user_id});
+    if (q.ok && !q.rows.empty()) prov_cfg = q.rows[0];
+    body["provider_config"] = prov_cfg;
+    auto s2 = post_json_with_retry(
+        cfg_.server2_url + "/internal/ai/notebook-study", body, internal_headers(*ctx, "aura_notebooks"), 120000);
+    send_upstream(res, s2);
+  });
+
   server_.Post("/api/brain/chat/confirm", [this](const httplib::Request& req, httplib::Response& res) {
     auto ctx = authenticate_request(req, res);
     if (!ctx) return;

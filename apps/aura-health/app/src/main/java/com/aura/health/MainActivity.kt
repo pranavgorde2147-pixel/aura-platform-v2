@@ -83,7 +83,7 @@ data class HealthChatMsg(
     val text: String
 )
 
-enum class HealthDest { CHAT, WELLNESS, MEDS, NOTEBOOKS }
+enum class HealthDest { CHAT, WELLNESS, MEDS, NOTEBOOKS, PRO_HUB }
 
 class HealthClient(context: Context) {
     private val prefs = context.getSharedPreferences("aura_health_prefs", Context.MODE_PRIVATE)
@@ -210,6 +210,7 @@ class HealthClient(context: Context) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        trySyncSsoAuth(applicationContext, "aura_health_prefs")
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -338,6 +339,7 @@ fun HealthMainShell(client: HealthClient, onLogout: () -> Unit) {
                     HorizontalDivider(color = HealthColors.Border)
                     Spacer(Modifier.height(8.dp))
                     HealthDrawerRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { dest = HealthDest.NOTEBOOKS; scope.launch { drawerState.close() } })
+                    HealthDrawerRow(Icons.Default.AutoAwesome, "AURA Pro Hub (Stream • Voice)", highlight = true, onClick = { dest = HealthDest.PRO_HUB; scope.launch { drawerState.close() } })
                     HealthDrawerRow(Icons.Default.Logout, "Log out", onClick = onLogout)
                 }
             }
@@ -354,6 +356,13 @@ fun HealthMainShell(client: HealthClient, onLogout: () -> Unit) {
             HealthDest.WELLNESS -> HealthWellnessScreen(client = client, onBack = { dest = HealthDest.CHAT })
             HealthDest.MEDS -> HealthMedsScreen(client = client, docs = docs, onRefresh = { refreshDocs() }, onBack = { dest = HealthDest.CHAT })
             HealthDest.NOTEBOOKS -> AuraNotebooksScreen(baseUrl = client.baseUrl, token = client.token, sourceApp = "aura_health", onBack = { dest = HealthDest.CHAT })
+            HealthDest.PRO_HUB -> AuraProHubScreen(
+                baseUrl = client.baseUrl,
+                token = client.token,
+                sourceApp = "aura_health",
+                appLabel = "AURA Health",
+                onBack = { dest = HealthDest.CHAT }
+            )
         }
     }
 }

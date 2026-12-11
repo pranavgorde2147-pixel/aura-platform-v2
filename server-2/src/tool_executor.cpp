@@ -648,6 +648,88 @@ ToolExecutionResult ToolExecutor::execute(const std::string& user_id,
     return res;
   }
 
+  if (tool_name == "web_search") {
+    std::string q = args.value("query", "");
+    if (q.empty()) {
+      res.error_code = "INVALID_QUERY";
+      res.error_message = "query is required";
+      return res;
+    }
+    auto ddg = HttpClient::get("https://api.duckduckgo.com/?q=" + url_encode(q) + "&format=json&no_html=1&skip_disambig=1", {}, 8000);
+    auto wiki = HttpClient::get("https://en.wikipedia.org/w/api.php?action=opensearch&search=" + url_encode(q) + "&limit=5&format=json", {}, 8000);
+    nlohmann::json results = nlohmann::json::array();
+    if (ddg.ok()) {
+      auto j = ddg.json_or_empty();
+      std::string abs = j.value("AbstractText", "");
+      if (!abs.empty()) {
+        results.push_back({{"title", j.value("Heading", q)}, {"snippet", abs}, {"url", j.value("AbstractURL", "")}});
+      }
+      if (j.contains("RelatedTopics") && j["RelatedTopics"].is_array()) {
+        for (const auto& t : j["RelatedTopics"]) {
+          if (results.size() >= 6) break;
+          if (t.contains("Text") && t["Text"].is_string()) {
+            results.push_back({{"snippet", t.value("Text", "")}, {"url", t.value("FirstURL", "")}});
+          }
+        }
+      }
+    }
+    if (wiki.ok()) {
+      auto wj = wiki.json_or_empty();
+      if (wj.is_array() && wj.size() >= 4 && wj[1].is_array() && wj[3].is_array()) {
+        for (size_t i = 0; i < wj[1].size() && results.size() < 8; ++i) {
+          results.push_back({{"title", wj[1][i]}, {"url", wj[3][i]}});
+        }
+      }
+    }
+    res.ok = true;
+    res.output = {{"query", q}, {"results", results}};
+    return res;
+  }
+
+  if (tool_name == "fetch_url") {
+    std::string url = args.value("url", "");
+    std::string lower = url;
+    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    bool valid_proto = (lower.rfind("https://", 0) == 0 || lower.rfind("http://", 0) == 0);
+    bool blocked_host = (lower.find("://localhost") != std::string::npos ||
+                         lower.find("://127.") != std::string::npos ||
+                         lower.find("://10.") != std::string::npos ||
+                         lower.find("://192.168.") != std::string::npos ||
+                         lower.find("://169.254.") != std::string::npos ||
+                         lower.find("://0.0.0.0") != std::string::npos);
+    if (!valid_proto || blocked_host) {
+      res.error_code = "INVALID_URL";
+      res.error_message = "Only public http/https URLs are allowed";
+      return res;
+    }
+    auto r = HttpClient::get(url, {{"User-Agent", "AURA-Personal-AI/2.0"}}, 10000);
+    if (!r.error_message.empty() || r.status_code >= 400) {
+      res.error_code = "FETCH_FAILED";
+      res.error_message = r.error_message.empty() ? ("HTTP " + std::to_string(r.status_code)) : r.error_message;
+      return res;
+    }
+    std::string out;
+    out.reserve(8192);
+    bool in_tag = false;
+    bool prev_space = false;
+    for (char c : r.body) {
+      if (c == '<') { in_tag = true; continue; }
+      if (c == '>') { in_tag = false; if (!prev_space) { out.push_back(' '); prev_space = true; } continue; }
+      if (!in_tag) {
+        if (std::isspace(static_cast<unsigned char>(c))) {
+          if (!prev_space) { out.push_back(' '); prev_space = true; }
+        } else {
+          out.push_back(c);
+          prev_space = false;
+        }
+        if (out.size() >= 8000) break;
+      }
+    }
+    res.ok = true;
+    res.output = {{"url", url}, {"text", out}};
+    return res;
+  }
+
   res.error_code = "UNKNOWN_TOOL";
   res.error_message = "Tool '" + tool_name + "' is not authorized";
   log_select_or_failure(user_id, brain_id, user_request, tool_name, "SELECT", "memories", "",

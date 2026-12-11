@@ -95,7 +95,7 @@ data class HubTask(
     val autoMarked: Boolean = false,
     val needsTime: Boolean = false
 )
-enum class HubDest { CHAT, TASKS, CALENDAR, NOTEBOOKS }
+enum class HubDest { CHAT, TASKS, CALENDAR, NOTEBOOKS, PRO_HUB }
 
 class HubClient(context: Context) {
     private val prefs = context.getSharedPreferences("aura_hub_prefs", Context.MODE_PRIVATE)
@@ -191,6 +191,8 @@ class HubClient(context: Context) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        trySyncSsoAuth(applicationContext, "aura_hub_prefs")
+        AuraNotifWorker.schedule(applicationContext)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -312,6 +314,7 @@ fun HubMainShell(client: HubClient, onLogout: () -> Unit) {
                     HorizontalDivider(color = HubColors.Border)
                     Spacer(Modifier.height(8.dp))
                     HubDrawerRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { dest = HubDest.NOTEBOOKS; scope.launch { drawerState.close() } })
+                    HubDrawerRow(Icons.Default.AutoAwesome, "AURA Pro Hub (Stream • Voice)", highlight = true, onClick = { dest = HubDest.PRO_HUB; scope.launch { drawerState.close() } })
                     HubDrawerRow(Icons.Default.Logout, "Log out", onClick = onLogout)
                 }
             }
@@ -327,6 +330,13 @@ fun HubMainShell(client: HubClient, onLogout: () -> Unit) {
             HubDest.TASKS -> HubTasksScreen(client = client, notifications = notifications, onRefresh = { refresh() }, onBack = { dest = HubDest.CHAT })
             HubDest.CALENDAR -> HubCalendarScreen(client = client, onRefresh = { refresh() }, onBack = { dest = HubDest.CHAT })
             HubDest.NOTEBOOKS -> AuraNotebooksScreen(baseUrl = client.baseUrl, token = client.token, sourceApp = "aura_notifications", onBack = { dest = HubDest.CHAT })
+            HubDest.PRO_HUB -> AuraProHubScreen(
+                baseUrl = client.baseUrl,
+                token = client.token,
+                sourceApp = "aura_notifications",
+                appLabel = "AURA Notification Hub",
+                onBack = { dest = HubDest.CHAT }
+            )
         }
     }
 }

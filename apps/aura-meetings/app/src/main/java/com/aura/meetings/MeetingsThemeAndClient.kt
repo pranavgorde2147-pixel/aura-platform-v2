@@ -54,7 +54,7 @@ data class MeetingEntry(
     val createdAt: String
 )
 
-enum class MeetingsDest { CHAT, MEETINGS, EXTENSION, NOTEBOOKS }
+enum class MeetingsDest { CHAT, MEETINGS, EXTENSION, NOTEBOOKS, PRO_HUB }
 
 fun formatMeetingsMarkdown(raw: String): AnnotatedString {
     val normalized = raw

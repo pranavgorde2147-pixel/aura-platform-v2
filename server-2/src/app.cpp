@@ -259,6 +259,8 @@ void Server2App::setup_routes() {
         "8. PERSONAL DOCTOR & WELLNESS GUARD (`aura_health`): Check `aura_health` records (sleep hours, water intake, steps, gym workouts, medical reports/conditions, medicine timings). "
         "If it is late at night (after 23:00 or before 05:00) OR their recent sleep is low (< 6 hours), proactively advise them to sleep/rest even when they are in Study AI or another app. "
         "When asked about food, diet, or gym workouts, tailor advice to their stored medical reports, conditions, and medicine timings (clearly noting it is informational wellness guidance, not a substitute for a licensed physician).\n"
+        "9. PERSONAL RULES & HABITS ENGINE: Inspect all `personal_preferences` and `aura_rules` records in Brain Context; treat them as standing user rules across ALL apps (e.g. study curfews, daily budget caps, dietary rules). Proactively enforce and warn when a request conflicts with a standing rule.\n"
+        "10. WEB SEARCH & LIVE URL READER: When the user asks about live information, current events, or a public URL not stored in their Brain, call `web_search` or `fetch_url`.\n"
         "Active Source App: " +
         source_app +
         (notebook_id.empty()
@@ -350,6 +352,32 @@ void Server2App::setup_routes() {
       out_conv_id = saved.json_or_empty()["data"].value("conversation_id", conversation_id);
     }
 
+    nlohmann::json audit_trail = nlohmann::json::array();
+    if (brain_ctx.contains("recent_memories") && brain_ctx["recent_memories"].is_array()) {
+      audit_trail.push_back({{"table", "memories"}, {"count", brain_ctx["recent_memories"].size()}});
+    }
+    if (brain_ctx.contains("documents") && brain_ctx["documents"].is_array()) {
+      audit_trail.push_back({{"table", "documents"}, {"count", brain_ctx["documents"].size()}});
+    }
+    if (brain_ctx.contains("preferences") && brain_ctx["preferences"].is_array()) {
+      audit_trail.push_back({{"table", "personal_preferences"}, {"count", brain_ctx["preferences"].size()}});
+    }
+    if (brain_ctx.contains("timeline") && brain_ctx["timeline"].is_array()) {
+      audit_trail.push_back({{"table", "timeline_events"}, {"count", brain_ctx["timeline"].size()}});
+    }
+    if (brain_ctx.contains("app_records") && brain_ctx["app_records"].is_array()) {
+      std::map<std::string, int> app_counts;
+      for (const auto& rec : brain_ctx["app_records"]) {
+        app_counts[rec.value("app_id", "unknown")]++;
+      }
+      for (const auto& [aid, cnt] : app_counts) {
+        audit_trail.push_back({{"table", "app_records:" + aid}, {"count", cnt}});
+      }
+    }
+    if (brain_ctx.contains("notebook_sources") && brain_ctx["notebook_sources"].is_array()) {
+      audit_trail.push_back({{"table", "notebook:" + notebook_id}, {"count", brain_ctx["notebook_sources"].size()}});
+    }
+
     res.status = 200;
     res.set_content(
         make_ok({
@@ -357,6 +385,7 @@ void Server2App::setup_routes() {
                     {"reply", final_reply},
                     {"tool_executions", executed_tools},
                     {"pending_confirmation", pending_confirmation},
+                    {"audit_trail", audit_trail},
                     {"provider", pcfg.provider},
                     {"model", pcfg.model},
                 })
@@ -491,7 +520,8 @@ void Server2App::setup_routes() {
         "2. Call `create_memory` to store a concise episodic/long_term summary.\n"
         "3. For any meeting, exam, or scheduled event -> call `create_app_record` with app_id='aura_calendar', record_type='event', category='Calendar', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high|medium|low', status:'scheduled', details:'...'}.\n"
         "4. For any assignment, homework, or action item -> call `create_app_record` with app_id='aura_tasks', record_type='task', category='Tasks', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high|medium|low', status:'pending', details:'...'}.\n"
-        "5. For EVERY urgent reminder (exams, meetings, assignments) -> ALSO call `create_app_record` with app_id='aura_notifications', record_type='alert', category='General', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high', status:'unread', source:'" + source_app + "', details:'...'}.\n" +
+        "5. For EVERY urgent reminder (exams, meetings, assignments) -> ALSO call `create_app_record` with app_id='aura_notifications', record_type='alert', category='General', and payload={due_date:'YYYY-MM-DD', start_time:'HH:MM', priority:'high', status:'unread', origin_app:'" + source_app + "', source:'" + source_app + "', details:'...'}.\n"
+        "6b. CROSS-APP CAUSAL TRIGGERS: If the text mentions any trip/flight/hotel -> ALSO create `aura_travel` (`record_type='trip'`). If it mentions any expense/bill/budget amount -> ALSO create `aura_finance` (`record_type='expense'`). Include `origin_app:'" + source_app + "'` and `origin_date:'" + target_date + "'` in payload for causal traceability.\n" +
         meeting_rule +
         "Always compute exact YYYY-MM-DD dates relative to today (" + today + "). Execute all needed tool calls, then return a short summary.";
 
@@ -649,6 +679,159 @@ void Server2App::setup_routes() {
     res.status = 200;
     res.set_content(make_ok({{"horizon", horizon}, {"summary", summary}, {"tool_executions", executed_tools}}).dump(),
                     "application/json");
+  });
+
+  // Proactive Morning & Night Daily Briefing
+  server_.Post("/internal/ai/briefing", [this](const httplib::Request& req, httplib::Response& res) {
+    if (!authenticate_internal(req, res)) return;
+    std::string user_id = hdr(req, "X-Aura-User-Id");
+    std::string brain_id = hdr(req, "X-Aura-Brain-Id");
+    if (user_id.empty() || !validator::is_valid_brain_id(brain_id)) {
+      res.status = 400;
+      res.set_content(make_error("MISSING_BRAIN_CONTEXT", "Authenticated user_id and brain_id required").dump(), "application/json");
+      return;
+    }
+    auto body = parse_body(req);
+    nlohmann::json prov_json = body.value("provider_config", nlohmann::json::object());
+    ProviderConfig pcfg;
+    pcfg.provider = prov_json.value("provider", cfg_.default_ai_provider);
+    pcfg.model = prov_json.value("model", cfg_.default_ai_model);
+    pcfg.base_url = prov_json.value("base_url", "");
+    if (pcfg.base_url.empty()) {
+      if (pcfg.provider == "gemini") pcfg.base_url = cfg_.gemini_base_url;
+      else if (pcfg.provider == "anthropic") pcfg.base_url = cfg_.anthropic_base_url;
+      else if (pcfg.provider == "groq") pcfg.base_url = "https://api.groq.com/openai/v1";
+      else pcfg.base_url = cfg_.openai_base_url;
+    }
+    if (pcfg.provider == "groq" && (pcfg.model.empty() || pcfg.model == cfg_.default_ai_model)) {
+      if (prov_json.value("model", "").empty()) pcfg.model = "llama-3.3-70b-versatile";
+    }
+    if (prov_json.contains("encrypted_api_key") && !prov_json.value("encrypted_api_key", "").empty()) {
+      auto dec = crypto::decrypt_aes256_gcm(prov_json.value("encrypted_api_key", ""), cfg_.master_key);
+      if (dec) pcfg.api_key = *dec;
+    } else if (prov_json.contains("api_key")) {
+      pcfg.api_key = prov_json.value("api_key", "");
+    }
+    if (pcfg.api_key.empty()) {
+      res.status = 400;
+      res.set_content(make_error("AI_PROVIDER_NOT_CONFIGURED", "Configure an AI provider key in AI Settings.").dump(), "application/json");
+      return;
+    }
+
+    auto brain_ctx = brain_client_.build_brain_context(brain_id, user_id, "daily briefing");
+    std::string today = current_ist_date();
+    std::string hhmm = current_ist_hhmm();
+    std::string sys_prompt =
+        "You are AURA's Proactive Briefing Engine. Current IST date: " + today + ", time: " + hhmm + ".\n"
+        "Generate a crisp, motivating 30-second briefing covering:\n"
+        "1. Today's Meetings & Calendar events\n"
+        "2. Urgent Tasks & Notification Hub alerts\n"
+        "3. Health & Medicine reminders (sleep, hydration, medicines)\n"
+        "4. Budget / Finance highlights & Study goals\n"
+        "5. Any active Personal Rules to keep in mind.\n"
+        "Use clean bullet points (no HTML tags). Brain Context:\n" + brain_ctx.dump();
+    auto p_res = create_provider(pcfg.provider)->chat(pcfg, {{"system", sys_prompt, "", "", {}}, {"user", "Give me my AURA daily briefing.", "", "", {}}}, {});
+    if (!p_res.ok) {
+      res.status = p_res.http_status;
+      res.set_content(make_error(p_res.error_code, p_res.error_message).dump(), "application/json");
+      return;
+    }
+    res.status = 200;
+    res.set_content(make_ok({{"date", today}, {"time", hhmm}, {"briefing", p_res.assistant_text}}).dump(), "application/json");
+  });
+
+  // Smart Notebook (PPT/OCR) -> AURA Study Flashcards & Quiz Generator
+  server_.Post("/internal/ai/notebook-study", [this](const httplib::Request& req, httplib::Response& res) {
+    if (!authenticate_internal(req, res)) return;
+    std::string user_id = hdr(req, "X-Aura-User-Id");
+    std::string brain_id = hdr(req, "X-Aura-Brain-Id");
+    auto body = parse_body(req);
+    std::string notebook_id = body.value("notebook_id", "");
+    if (user_id.empty() || !validator::is_valid_brain_id(brain_id) || notebook_id.empty()) {
+      res.status = 400;
+      res.set_content(make_error("INVALID_INPUT", "notebook_id and valid brain context required").dump(), "application/json");
+      return;
+    }
+    nlohmann::json prov_json = body.value("provider_config", nlohmann::json::object());
+    ProviderConfig pcfg;
+    pcfg.provider = prov_json.value("provider", cfg_.default_ai_provider);
+    pcfg.model = prov_json.value("model", cfg_.default_ai_model);
+    pcfg.base_url = prov_json.value("base_url", "");
+    if (pcfg.base_url.empty()) {
+      if (pcfg.provider == "gemini") pcfg.base_url = cfg_.gemini_base_url;
+      else if (pcfg.provider == "anthropic") pcfg.base_url = cfg_.anthropic_base_url;
+      else if (pcfg.provider == "groq") pcfg.base_url = "https://api.groq.com/openai/v1";
+      else pcfg.base_url = cfg_.openai_base_url;
+    }
+    if (pcfg.provider == "groq" && (pcfg.model.empty() || pcfg.model == cfg_.default_ai_model)) {
+      if (prov_json.value("model", "").empty()) pcfg.model = "llama-3.3-70b-versatile";
+    }
+    if (prov_json.contains("encrypted_api_key") && !prov_json.value("encrypted_api_key", "").empty()) {
+      auto dec = crypto::decrypt_aes256_gcm(prov_json.value("encrypted_api_key", ""), cfg_.master_key);
+      if (dec) pcfg.api_key = *dec;
+    } else if (prov_json.contains("api_key")) {
+      pcfg.api_key = prov_json.value("api_key", "");
+    }
+    if (pcfg.api_key.empty()) {
+      res.status = 400;
+      res.set_content(make_error("AI_PROVIDER_NOT_CONFIGURED", "Configure an AI provider key in AI Settings.").dump(), "application/json");
+      return;
+    }
+
+    auto nb_res = brain_client_.get("/internal/brains/" + brain_id + "/app-records?app_id=aura_notebooks", user_id);
+    std::string nb_title = "Notebook";
+    std::string combined_text;
+    if (nb_res.ok()) {
+      for (const auto& rec : nb_res.json_or_empty()["data"].value("records", nlohmann::json::array())) {
+        auto p = nlohmann::json::parse(rec.value("payload_json", "{}"), nullptr, false);
+        if (p.is_discarded() || p.value("notebook_id", "") != notebook_id) continue;
+        if (rec.value("record_type", "") == "notebook") {
+          nb_title = rec.value("title", "Notebook");
+        } else if (rec.value("record_type", "") == "notebook_source") {
+          combined_text += "\n--- " + rec.value("title", "Source") + " ---\n" + p.value("extracted_text", "") + "\n";
+        }
+      }
+    }
+    if (combined_text.empty()) {
+      res.status = 400;
+      res.set_content(make_error("EMPTY_NOTEBOOK", "Add PPTX/DOCX/PDF or OCR sources to this notebook first.").dump(), "application/json");
+      return;
+    }
+    if (combined_text.size() > 24000) combined_text.resize(24000);
+
+    std::string sys_prompt =
+        "You are AURA Study Generator. From the notebook sources below, generate 6 concise, high-yield flashcards & quiz Q&A pairs.\n"
+        "Return ONLY valid JSON: {\"cards\":[{\"question\":\"...\",\"answer\":\"...\"}]}\n"
+        "Sources:\n" + combined_text;
+    auto p_res = create_provider(pcfg.provider)->chat(pcfg, {{"system", sys_prompt, "", "", {}}, {"user", "Generate flashcards & quiz for " + nb_title, "", "", {}}}, {});
+    if (!p_res.ok) {
+      res.status = p_res.http_status;
+      res.set_content(make_error(p_res.error_code, p_res.error_message).dump(), "application/json");
+      return;
+    }
+
+    nlohmann::json cards = nlohmann::json::array();
+    std::string raw = p_res.assistant_text;
+    size_t j_start = raw.find('{');
+    size_t j_end = raw.rfind('}');
+    if (j_start != std::string::npos && j_end != std::string::npos && j_end > j_start) {
+      auto parsed = nlohmann::json::parse(raw.substr(j_start, j_end - j_start + 1), nullptr, false);
+      if (!parsed.is_discarded() && parsed.contains("cards") && parsed["cards"].is_array()) {
+        cards = parsed["cards"];
+      }
+    }
+
+    nlohmann::json study_args = {
+        {"app_id", "aura_study"},
+        {"record_type", "flashcards"},
+        {"category", "Study"},
+        {"title", "Flashcards: " + nb_title},
+        {"summary", std::to_string(cards.size()) + " cards generated from Notebook " + nb_title},
+        {"payload", {{"notebook_id", notebook_id}, {"origin_app", "aura_notebooks"}, {"cards", cards}, {"raw", raw}}},
+    };
+    auto t_res = tool_executor_.execute(user_id, brain_id, "Notebook to Study flashcards", "create_app_record", study_args);
+    res.status = 200;
+    res.set_content(make_ok({{"notebook_title", nb_title}, {"cards", cards}, {"saved_to_study", t_res.ok}, {"raw", raw}}).dump(), "application/json");
   });
 }
 

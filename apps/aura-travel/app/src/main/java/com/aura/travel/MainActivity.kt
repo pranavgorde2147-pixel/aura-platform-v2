@@ -77,7 +77,7 @@ object TravelColors {
 }
 
 data class TravelChatMsg(val id: String = UUID.randomUUID().toString(), val isUser: Boolean, val text: String)
-enum class TravelDest { CHAT, TRIPS, VAULT, NOTEBOOKS }
+enum class TravelDest { CHAT, TRIPS, VAULT, NOTEBOOKS, PRO_HUB }
 
 class TravelClient(context: Context) {
     private val prefs = context.getSharedPreferences("aura_travel_prefs", Context.MODE_PRIVATE)
@@ -182,6 +182,7 @@ class TravelClient(context: Context) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        trySyncSsoAuth(applicationContext, "aura_travel_prefs")
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -306,6 +307,7 @@ fun TravelMainShell(client: TravelClient, onLogout: () -> Unit) {
                     HorizontalDivider(color = TravelColors.Border)
                     Spacer(Modifier.height(8.dp))
                     TravelDrawerRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { dest = TravelDest.NOTEBOOKS; scope.launch { drawerState.close() } })
+                    TravelDrawerRow(Icons.Default.AutoAwesome, "AURA Pro Hub (Stream • Voice)", highlight = true, onClick = { dest = TravelDest.PRO_HUB; scope.launch { drawerState.close() } })
                     TravelDrawerRow(Icons.Default.Logout, "Log out", onClick = onLogout)
                 }
             }
@@ -321,6 +323,13 @@ fun TravelMainShell(client: TravelClient, onLogout: () -> Unit) {
             TravelDest.TRIPS -> TravelTripsScreen(client = client, records = records, onRefresh = { refresh() }, onBack = { dest = TravelDest.CHAT })
             TravelDest.VAULT -> TravelVaultScreen(client = client, docs = docs, onRefresh = { refresh() }, onBack = { dest = TravelDest.CHAT })
             TravelDest.NOTEBOOKS -> AuraNotebooksScreen(baseUrl = client.baseUrl, token = client.token, sourceApp = "aura_travel", onBack = { dest = TravelDest.CHAT })
+            TravelDest.PRO_HUB -> AuraProHubScreen(
+                baseUrl = client.baseUrl,
+                token = client.token,
+                sourceApp = "aura_travel",
+                appLabel = "AURA Travel",
+                onBack = { dest = TravelDest.CHAT }
+            )
         }
     }
 }

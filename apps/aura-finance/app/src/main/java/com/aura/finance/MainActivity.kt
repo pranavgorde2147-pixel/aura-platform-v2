@@ -77,7 +77,7 @@ object FinanceColors {
 }
 
 data class FinanceChatMsg(val id: String = UUID.randomUUID().toString(), val isUser: Boolean, val text: String)
-enum class FinanceDest { CHAT, EXPENSES, RECEIPTS, NOTEBOOKS }
+enum class FinanceDest { CHAT, EXPENSES, RECEIPTS, NOTEBOOKS, PRO_HUB }
 
 class FinanceClient(context: Context) {
     private val prefs = context.getSharedPreferences("aura_finance_prefs", Context.MODE_PRIVATE)
@@ -182,6 +182,7 @@ class FinanceClient(context: Context) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        trySyncSsoAuth(applicationContext, "aura_finance_prefs")
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -306,6 +307,7 @@ fun FinanceMainShell(client: FinanceClient, onLogout: () -> Unit) {
                     HorizontalDivider(color = FinanceColors.Border)
                     Spacer(Modifier.height(8.dp))
                     FinanceDrawerRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { dest = FinanceDest.NOTEBOOKS; scope.launch { drawerState.close() } })
+                    FinanceDrawerRow(Icons.Default.AutoAwesome, "AURA Pro Hub (Stream • Voice)", highlight = true, onClick = { dest = FinanceDest.PRO_HUB; scope.launch { drawerState.close() } })
                     FinanceDrawerRow(Icons.Default.Logout, "Log out", onClick = onLogout)
                 }
             }
@@ -321,6 +323,13 @@ fun FinanceMainShell(client: FinanceClient, onLogout: () -> Unit) {
             FinanceDest.EXPENSES -> FinanceExpensesScreen(client = client, records = records, onRefresh = { refresh() }, onBack = { dest = FinanceDest.CHAT })
             FinanceDest.RECEIPTS -> FinanceReceiptsScreen(client = client, docs = receipts, onRefresh = { refresh() }, onBack = { dest = FinanceDest.CHAT })
             FinanceDest.NOTEBOOKS -> AuraNotebooksScreen(baseUrl = client.baseUrl, token = client.token, sourceApp = "aura_finance", onBack = { dest = FinanceDest.CHAT })
+            FinanceDest.PRO_HUB -> AuraProHubScreen(
+                baseUrl = client.baseUrl,
+                token = client.token,
+                sourceApp = "aura_finance",
+                appLabel = "AURA Finance",
+                onBack = { dest = FinanceDest.CHAT }
+            )
         }
     }
 }

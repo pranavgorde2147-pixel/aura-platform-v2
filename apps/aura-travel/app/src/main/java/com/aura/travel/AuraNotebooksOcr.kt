@@ -449,6 +449,25 @@ fun AuraNotebooksScreen(
                                         Text("Import PPT/Doc", color = NbColors.Text, fontSize = 12.sp)
                                     }
                                 }
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            loading = true
+                                            status = "Generating Flashcards & Quiz into AURA Study..."
+                                            runCatching {
+                                                val res = api.request("POST", "/api/notebooks/generate-study", mapOf("notebook_id" to nb.notebookId))
+                                                val cards = res.getAsJsonArray("cards")?.size() ?: 0
+                                                status = "Generated $cards flashcards & saved to AURA Study!"
+                                            }.onFailure { status = "Study gen error: ${it.message}" }
+                                            loading = false
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.AutoAwesome, null, tint = NbColors.Mint, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Generate Flashcards & Quiz → AURA Study", color = NbColors.Text, fontSize = 12.sp)
+                                }
                             }
                         }
                     }

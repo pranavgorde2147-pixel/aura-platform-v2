@@ -313,6 +313,25 @@
           <div id="meeting-reply" class="chat-preview muted">AI answers from your stored meeting summaries and transcripts will appear here.</div>
           <div id="meetings-list" class="record-list" style="margin-top:12px;"></div>
         </div>
+        <div class="card">
+          <div class="card-header-row">
+            <h3>Proactive Daily Briefing &amp; Isolated Notebooks (PPTX / PDF / Text)</h3>
+            <button id="btn-briefing" class="btn-primary" type="button">Get 30s Daily Briefing</button>
+          </div>
+          <div id="briefing-result" class="chat-preview muted">Click "Get 30s Daily Briefing" for a cross-app summary of today's meetings, tasks, health, budget, and study goals.</div>
+          <div class="filter-row" style="margin-top:10px;">
+            <input id="nb-name" type="text" placeholder="Notebook name (e.g. DBMS Unit 3)" style="max-width:210px;" />
+            <input id="nb-env" type="text" placeholder="Environment prompt (e.g. Strict exam tutor)" />
+            <button id="btn-nb-create" class="btn-secondary" type="button">Create Notebook</button>
+          </div>
+          <div class="filter-row">
+            <select id="nb-select" style="max-width:240px;"></select>
+            <input id="nb-file" type="file" accept=".pptx,.docx,.pdf,.txt,.md,.csv" />
+            <button id="btn-nb-upload" class="btn-primary" type="button">Convert PPT/Doc to Notebook</button>
+            <button id="btn-nb-study" class="btn-secondary" type="button">Generate Study Flashcards</button>
+          </div>
+          <div id="nb-status" class="chat-preview muted">Select a notebook and upload a .pptx/.docx/.pdf to extract text into its isolated environment.</div>
+        </div>
         <div class="two-col">
           <div class="card">
             <div class="card-header-row">

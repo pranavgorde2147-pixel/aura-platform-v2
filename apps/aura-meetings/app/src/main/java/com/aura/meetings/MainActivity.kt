@@ -24,6 +24,10 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        trySyncSsoAuth(applicationContext, "aura_meetings_prefs")
+        val sharedText = if (intent?.action == android.content.Intent.ACTION_SEND) {
+            intent?.getStringExtra(android.content.Intent.EXTRA_TEXT)
+        } else null
         setContent {
             val ctx = LocalContext.current
             val client = remember { MeetingsClient(ctx) }
@@ -144,6 +148,13 @@ fun MeetingsShell(client: MeetingsClient, onLogout: () -> Unit) {
 
                 Spacer(Modifier.weight(1f))
                 NavigationDrawerItem(
+                    label = { Text("AURA Pro Hub (Stream • Voice)", color = MeetingsColors.Mint) },
+                    icon = { Icon(Icons.Default.AutoAwesome, null, tint = MeetingsColors.Mint) },
+                    selected = dest == MeetingsDest.PRO_HUB,
+                    onClick = { dest = MeetingsDest.PRO_HUB; scope.launch { drawerState.close() } },
+                    colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent)
+                )
+                NavigationDrawerItem(
                     label = { Text("Notebooks & Offline OCR", color = MeetingsColors.Text) },
                     icon = { Icon(Icons.Default.Book, null, tint = MeetingsColors.Mint) },
                     selected = dest == MeetingsDest.NOTEBOOKS,
@@ -199,6 +210,13 @@ fun MeetingsShell(client: MeetingsClient, onLogout: () -> Unit) {
                 baseUrl = client.baseUrl,
                 token = client.token,
                 sourceApp = "aura_meetings",
+                onBack = { dest = MeetingsDest.CHAT }
+            )
+            MeetingsDest.PRO_HUB -> AuraProHubScreen(
+                baseUrl = client.baseUrl,
+                token = client.token,
+                sourceApp = "aura_meetings",
+                appLabel = "AURA Meetings",
                 onBack = { dest = MeetingsDest.CHAT }
             )
         }

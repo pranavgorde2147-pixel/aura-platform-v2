@@ -73,17 +73,20 @@ data class CoreChatThread(
 )
 
 enum class CoreDestination {
-    CHAT, VAULT, ECOSYSTEM, MEMORIES, NOTEBOOKS, SETTINGS
+    CHAT, VAULT, ECOSYSTEM, MEMORIES, NOTEBOOKS, PRO_HUB, SETTINGS
 }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val sharedText = if (intent?.action == android.content.Intent.ACTION_SEND) {
+            intent?.getStringExtra(android.content.Intent.EXTRA_TEXT)
+        } else null
         val api = AuraApiClient(applicationContext)
         setContent {
             AuraTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = AuraColors.Bg) {
-                    AuraCoreApp(api)
+                    AuraCoreApp(api, sharedText)
                 }
             }
         }
@@ -91,12 +94,12 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AuraCoreApp(api: AuraApiClient) {
+fun AuraCoreApp(api: AuraApiClient, initialSharedText: String? = null) {
     var loggedIn by remember { mutableStateOf(!api.token.isNullOrBlank()) }
     if (!loggedIn) {
         ChatGptAuthScreen(api) { loggedIn = true }
     } else {
-        ChatGptMainShell(api) {
+        ChatGptMainShell(api, initialSharedText) {
             api.logout()
             loggedIn = false
         }
@@ -323,12 +326,12 @@ fun ChatGptAuthScreen(api: AuraApiClient, onAuthenticated: () -> Unit) {
 }
 
 @Composable
-fun ChatGptMainShell(api: AuraApiClient, onLogout: () -> Unit) {
+fun ChatGptMainShell(api: AuraApiClient, initialSharedText: String? = null, onLogout: () -> Unit) {
     val gson = remember { Gson() }
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
 
-    var destination by remember { mutableStateOf(CoreDestination.CHAT) }
+    var destination by remember { mutableStateOf(if (!initialSharedText.isNullOrBlank()) CoreDestination.PRO_HUB else CoreDestination.CHAT) }
     var searchQuery by remember { mutableStateOf("") }
     var wholeVaultMode by remember { mutableStateOf(true) }
     var activeModelLabel by remember { mutableStateOf("AURA 4o") }
@@ -446,6 +449,14 @@ fun ChatGptMainShell(api: AuraApiClient, onLogout: () -> Unit) {
                 sourceApp = "aura_core",
                 onBack = { destination = CoreDestination.CHAT }
             )
+            CoreDestination.PRO_HUB -> AuraProHubScreen(
+                baseUrl = api.baseUrl,
+                token = api.token ?: "",
+                sourceApp = "aura_core",
+                appLabel = "AURA Core",
+                sharedText = initialSharedText,
+                onBack = { destination = CoreDestination.CHAT }
+            )
             CoreDestination.SETTINGS -> SettingsScreen(
                 api = api,
                 onBack = { destination = CoreDestination.CHAT },
@@ -527,6 +538,7 @@ fun ChatGptDrawer(
         DrawerActionRow(Icons.Default.GridView, "Ecosystem & Permissions", onClick = { onNavigate(CoreDestination.ECOSYSTEM) })
         DrawerActionRow(Icons.Default.Psychology, "Brain Memories", onClick = { onNavigate(CoreDestination.MEMORIES) })
         DrawerActionRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { onNavigate(CoreDestination.NOTEBOOKS) })
+        DrawerActionRow(Icons.Default.AutoAwesome, "AURA Pro Hub (Stream • Voice)", onClick = { onNavigate(CoreDestination.PRO_HUB) })
         DrawerActionRow(Icons.Default.Settings, "AI & Account Settings", onClick = { onNavigate(CoreDestination.SETTINGS) })
 
         HorizontalDivider(color = AuraColors.Border, modifier = Modifier.padding(vertical = 10.dp))

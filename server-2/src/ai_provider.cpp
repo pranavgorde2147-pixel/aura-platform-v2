@@ -500,6 +500,20 @@ nlohmann::json build_aura_tool_schemas() {
            {"app_id", {{"type", "string"}, {"description", "Optional app_id filter when scope is app_records"}}},
            {"confirmed", {{"type", "boolean"}}}}},
          {"required", {"scope"}}}}},
+      {{"name", "web_search"},
+       {"description", "Search the public web for live facts, documentation, news, or general knowledge not stored in the user's Brain."},
+       {"parameters",
+        {{"type", "object"},
+         {"properties",
+          {{"query", {{"type", "string"}, {"description", "Search query"}}}}},
+         {"required", {"query"}}}}},
+      {{"name", "fetch_url"},
+       {"description", "Read and extract readable text from a public http/https URL."},
+       {"parameters",
+        {{"type", "object"},
+         {"properties",
+          {{"url", {{"type", "string"}, {"description", "Public http or https URL"}}}}},
+         {"required", {"url"}}}}},
   });
 }
 

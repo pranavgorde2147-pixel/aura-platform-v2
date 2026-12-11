@@ -194,10 +194,26 @@ async function loadHome() {
 // Chat
 async function sendBrainChat(msgText, previewOnly = false) {
   if (!msgText) return;
-  if (!previewOnly) appendChatBubble('user', msgText);
+  let bubble = null;
+  let textNode = null;
+  if (!previewOnly) {
+    appendChatBubble('user', msgText);
+    const box = $('chat-messages');
+    bubble = document.createElement('div');
+    bubble.className = 'msg assistant';
+    textNode = document.createElement('div');
+    textNode.textContent = 'Thinking...';
+    bubble.appendChild(textNode);
+    box.appendChild(bubble);
+    box.scrollTop = box.scrollHeight;
+  }
   try {
-    const res = await api('/api/brain/chat', {
+    const resp = await fetch('/api/brain/chat/stream', {
       method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}),
+      },
       body: JSON.stringify({
         message: msgText,
         conversation_id: state.conversationId,
@@ -205,20 +221,60 @@ async function sendBrainChat(msgText, previewOnly = false) {
         local_time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }),
       }),
     });
-    state.conversationId = res.conversation_id || state.conversationId;
-    if (previewOnly) {
-      $('home-chat-result').textContent = res.reply;
-    } else {
-      appendChatBubble('assistant', res.reply, res.tool_executions || []);
+    if (!resp.ok || !resp.body) {
+      const errJson = await resp.json().catch(() => ({}));
+      throw new Error(errJson?.error?.message || `HTTP ${resp.status}`);
     }
-    if (res.pending_confirmation && res.pending_confirmation.confirmation_token) {
-      state.pendingConfirmToken = res.pending_confirmation.confirmation_token;
-      $('pending-confirm-text').textContent = res.pending_confirmation.message;
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let fullReply = '';
+    let finalMeta = {};
+    let buffer = '';
+    if (textNode) textNode.textContent = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop() || '';
+      for (const part of parts) {
+        if (!part.startsWith('data: ')) continue;
+        const evt = JSON.parse(part.slice(6));
+        if (evt.delta) {
+          fullReply += evt.delta;
+          if (previewOnly) $('home-chat-result').textContent = fullReply;
+          else if (textNode) {
+            textNode.textContent = fullReply;
+            $('chat-messages').scrollTop = $('chat-messages').scrollHeight;
+          }
+        }
+        if (evt.done) finalMeta = evt;
+      }
+    }
+    state.conversationId = finalMeta.conversation_id || state.conversationId;
+    if (previewOnly && !fullReply) $('home-chat-result').textContent = finalMeta.reply || '';
+    if (bubble) {
+      const tools = finalMeta.tool_executions || [];
+      const audit = finalMeta.audit_trail || [];
+      if (tools.length > 0 || audit.length > 0) {
+        const metaDiv = document.createElement('div');
+        metaDiv.className = 'msg-tools';
+        const parts = [];
+        if (tools.length) parts.push('Tools: ' + tools.map((x) => `${x.tool}(${x.ok ? 'verified' : x.confirmation_required ? 'confirm' : 'err'})`).join(', '));
+        if (audit.length) parts.push('Brain Audit: ' + audit.map((a) => `${a.table}:${a.count}`).join(' • '));
+        metaDiv.textContent = parts.join(' | ');
+        bubble.appendChild(metaDiv);
+      }
+    }
+    if (finalMeta.pending_confirmation && finalMeta.pending_confirmation.confirmation_token) {
+      state.pendingConfirmToken = finalMeta.pending_confirmation.confirmation_token;
+      $('pending-confirm-text').textContent = finalMeta.pending_confirmation.message;
       $('pending-confirm-box').classList.remove('hidden');
     }
     await Promise.all([loadMemories(), loadPreferences()]);
   } catch (err) {
     if (previewOnly) $('home-chat-result').textContent = `Error: ${err.message}`;
+    else if (textNode) textNode.textContent = `Error: ${err.message}`;
     else appendChatBubble('assistant', `Error: ${err.message}`);
   }
 }
@@ -662,6 +718,91 @@ async function loadAppRecords() {
   }).join('') || '<div class="muted">No app records yet.</div>';
 
   renderMeetingsList(records.filter((r) => r.app_id === 'aura_meetings'));
+  renderWebNotebooks(records.filter((r) => r.app_id === 'aura_notebooks'));
+}
+
+function renderWebNotebooks(nbRecords) {
+  const sel = $('nb-select');
+  if (!sel) return;
+  const nbs = nbRecords.filter((r) => r.record_type === 'notebook').map((r) => {
+    const p = parsePayload(r);
+    return { id: p.notebook_id || '', title: r.title || 'Notebook' };
+  }).filter((n) => n.id);
+  sel.innerHTML = nbs.length
+    ? nbs.map((n) => `<option value="${escapeHtml(n.id)}">${escapeHtml(n.title)}</option>`).join('')
+    : '<option value="">No notebooks yet</option>';
+}
+
+if ($('btn-briefing')) {
+  $('btn-briefing').onclick = async () => {
+    $('briefing-result').textContent = 'Generating proactive cross-app briefing...';
+    try {
+      const res = await api('/api/brain/briefing');
+      $('briefing-result').textContent = res.briefing || 'No briefing generated.';
+    } catch (err) {
+      $('briefing-result').textContent = `Error: ${err.message}`;
+    }
+  };
+}
+
+if ($('btn-nb-create')) {
+  $('btn-nb-create').onclick = async () => {
+    const title = $('nb-name').value.trim();
+    const env = $('nb-env').value.trim();
+    if (!title) return;
+    const nbId = 'nb_' + Math.random().toString(16).slice(2, 12);
+    try {
+      await api('/api/apps/records', {
+        method: 'POST',
+        body: JSON.stringify({
+          app_id: 'aura_notebooks',
+          record_type: 'notebook',
+          category: 'Notebooks',
+          title,
+          summary: env || 'Isolated notebook environment',
+          payload: { notebook_id: nbId, environment_prompt: env, source_app: 'aura_home' },
+        }),
+      });
+      $('nb-name').value = '';
+      $('nb-env').value = '';
+      toast(`Created notebook: ${title}`);
+      await loadAppRecords();
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+if ($('btn-nb-upload')) {
+  $('btn-nb-upload').onclick = async () => {
+    const nbId = $('nb-select').value;
+    const file = $('nb-file').files[0];
+    if (!nbId || !file) { toast('Select a notebook and file first', true); return; }
+    $('nb-status').textContent = `Converting ${file.name}...`;
+    const fd = new FormData();
+    fd.append('notebook_id', nbId);
+    fd.append('source_app', 'aura_home');
+    fd.append('file', file);
+    try {
+      const res = await api('/api/notebooks/extract', { method: 'POST', body: fd });
+      $('nb-status').textContent = `Extracted ${res.char_count} chars from ${res.filename} and saved to notebook!`;
+      await loadAppRecords();
+    } catch (err) { $('nb-status').textContent = `Error: ${err.message}`; }
+  };
+}
+
+if ($('btn-nb-study')) {
+  $('btn-nb-study').onclick = async () => {
+    const nbId = $('nb-select').value;
+    if (!nbId) { toast('Select a notebook first', true); return; }
+    $('nb-status').textContent = 'Generating flashcards & quiz into AURA Study...';
+    try {
+      const res = await api('/api/notebooks/generate-study', {
+        method: 'POST',
+        body: JSON.stringify({ notebook_id: nbId }),
+      });
+      const cards = res.cards || [];
+      $('nb-status').textContent = `Generated ${cards.length} flashcards for ${res.notebook_title} and saved to AURA Study!`;
+    } catch (err) { $('nb-status').textContent = `Error: ${err.message}`; }
+  };
 }
 
 function renderMeetingsList(meetingRecords) {

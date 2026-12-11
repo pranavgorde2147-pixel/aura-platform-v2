@@ -118,7 +118,7 @@ data class FlashcardItem(
 )
 
 enum class StudyDest {
-    CHAT, SOURCES, STUDIO, GOALS, NOTEBOOKS
+    CHAT, SOURCES, STUDIO, GOALS, NOTEBOOKS, PRO_HUB
 }
 
 class StudyClient(context: Context) {
@@ -299,6 +299,7 @@ fun extractCleanTextOnPhone(rawBytes: ByteArray): String {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        trySyncSsoAuth(applicationContext, "aura_study_prefs")
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -575,6 +576,13 @@ fun StudyMainShell(client: StudyClient, onLogout: () -> Unit) {
                 sourceApp = "aura_study",
                 onBack = { dest = StudyDest.CHAT }
             )
+            StudyDest.PRO_HUB -> AuraProHubScreen(
+                baseUrl = client.baseUrl,
+                token = client.token,
+                sourceApp = "aura_study",
+                appLabel = "AURA Study",
+                onBack = { dest = StudyDest.CHAT }
+            )
         }
     }
 
@@ -666,6 +674,7 @@ fun StudyDrawer(
         StudyDrawerRow(Icons.Default.Style, "Flashcards & Pomodoro", onClick = { onNavigate(StudyDest.STUDIO) })
         StudyDrawerRow(Icons.Default.TrackChanges, "Goal Tracker Dashboard", onClick = { onNavigate(StudyDest.GOALS) })
         StudyDrawerRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { onNavigate(StudyDest.NOTEBOOKS) })
+        StudyDrawerRow(Icons.Default.AutoAwesome, "AURA Pro Hub (Stream • Voice)", onClick = { onNavigate(StudyDest.PRO_HUB) })
 
         HorizontalDivider(color = StudyColors.Border, modifier = Modifier.padding(vertical = 10.dp))
         Text("NOTEBOOKS", color = StudyColors.Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
