@@ -207,6 +207,12 @@
               <button id="btn-vault-backup" class="btn-secondary" type="button">SQLite Backup</button>
             </div>
           </div>
+          <div class="filter-row" style="margin-bottom:10px;">
+            <input id="e2ee-pass" type="password" placeholder="E2EE Backup Passphrase (min 6 chars, zero-knowledge)" style="max-width:340px;" />
+            <button id="btn-e2ee-backup" class="btn-primary" type="button">Download E2EE .aurabak</button>
+            <input id="e2ee-file" type="file" accept=".aurabak,.json" />
+            <button id="btn-e2ee-restore" class="btn-secondary" type="button">Restore E2EE Backup</button>
+          </div>
           <form id="upload-form" class="filter-row">
             <input id="upload-file" type="file" required />
             <input id="upload-category" type="text" value="Knowledge" placeholder="Category" />

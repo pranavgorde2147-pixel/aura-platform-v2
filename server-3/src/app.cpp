@@ -103,6 +103,20 @@ void Server3App::setup_routes() {
                });
 
   // Memories
+  server_.Get(R"(/internal/brains/([A-Za-z0-9_\-]+)/memories/semantic)",
+              [this](const httplib::Request& req, httplib::Response& res) {
+                if (!authenticate_internal(req, res)) return;
+                std::string q = req.has_param("q") ? req.get_param_value("q") : "";
+                int limit = req.has_param("limit") ? std::stoi(req.get_param_value("limit")) : 15;
+                bool excl = hdr(req, "X-Aura-Exclude-Special", "0") == "1";
+                send_outcome(res,
+                             manager_.semantic_search_memories(req.matches[1],
+                                                               hdr(req, "X-Aura-User-Id"),
+                                                               q,
+                                                               limit,
+                                                               excl));
+              });
+
   server_.Get(R"(/internal/brains/([A-Za-z0-9_\-]+)/memories)",
               [this](const httplib::Request& req, httplib::Response& res) {
                 if (!authenticate_internal(req, res)) return;
@@ -452,6 +466,27 @@ void Server3App::setup_routes() {
                [this](const httplib::Request& req, httplib::Response& res) {
                  if (!authenticate_internal(req, res)) return;
                  send_outcome(res, manager_.create_backup(req.matches[1], hdr(req, "X-Aura-User-Id")));
+               });
+
+  server_.Post(R"(/internal/brains/([A-Za-z0-9_\-]+)/backup/encrypted)",
+               [this](const httplib::Request& req, httplib::Response& res) {
+                 if (!authenticate_internal(req, res)) return;
+                 auto body = parse_body(req);
+                 send_outcome(res,
+                              manager_.create_encrypted_backup(req.matches[1],
+                                                               hdr(req, "X-Aura-User-Id"),
+                                                               body.value("passphrase", "")));
+               });
+
+  server_.Post(R"(/internal/brains/([A-Za-z0-9_\-]+)/restore/encrypted)",
+               [this](const httplib::Request& req, httplib::Response& res) {
+                 if (!authenticate_internal(req, res)) return;
+                 auto body = parse_body(req);
+                 send_outcome(res,
+                              manager_.restore_encrypted_backup(req.matches[1],
+                                                                hdr(req, "X-Aura-User-Id"),
+                                                                body.value("passphrase", ""),
+                                                                body.value("encrypted_payload", "")));
                });
 
   server_.Post(R"(/internal/brains/([A-Za-z0-9_\-]+)/ai-operations)",

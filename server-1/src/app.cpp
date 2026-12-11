@@ -799,10 +799,28 @@ void Server1App::setup_routes() {
     proxy_to_server3(req, res, *ctx, "POST", "/internal/brains/" + ctx->brain_id + "/import");
   });
 
+  server_.Get("/api/brain/memories/semantic", [this](const httplib::Request& req, httplib::Response& res) {
+    auto ctx = authenticate_request(req, res);
+    if (!ctx) return;
+    proxy_to_server3(req, res, *ctx, "GET", "/internal/brains/" + ctx->brain_id + "/memories/semantic");
+  });
+
   server_.Post("/api/vault/backup", [this](const httplib::Request& req, httplib::Response& res) {
     auto ctx = authenticate_request(req, res);
     if (!ctx) return;
     proxy_to_server3(req, res, *ctx, "POST", "/internal/brains/" + ctx->brain_id + "/backup");
+  });
+
+  server_.Post("/api/brain/backup/encrypted", [this](const httplib::Request& req, httplib::Response& res) {
+    auto ctx = authenticate_request(req, res);
+    if (!ctx) return;
+    proxy_to_server3(req, res, *ctx, "POST", "/internal/brains/" + ctx->brain_id + "/backup/encrypted");
+  });
+
+  server_.Post("/api/brain/restore/encrypted", [this](const httplib::Request& req, httplib::Response& res) {
+    auto ctx = authenticate_request(req, res);
+    if (!ctx) return;
+    proxy_to_server3(req, res, *ctx, "POST", "/internal/brains/" + ctx->brain_id + "/restore/encrypted");
   });
 
   // External AI Provider Settings (Encrypted in Platform DB, NEVER exposed in plaintext)

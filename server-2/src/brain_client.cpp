@@ -63,6 +63,17 @@ nlohmann::json BrainClient::build_brain_context(const std::string& brain_id,
     return get("/internal/brains/" + brain_id + "/preferences", user_id);
   });
   auto f_mems = std::async(std::launch::async, [&] {
+    if (!query_hint.empty()) {
+      std::string enc;
+      for (unsigned char c : query_hint) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.') enc.push_back(static_cast<char>(c));
+        else if (c == ' ') enc += "%20";
+      }
+      if (!enc.empty()) {
+        auto sem = get("/internal/brains/" + brain_id + "/memories/semantic?q=" + enc + "&limit=20", user_id, "ai_runtime", !include_special);
+        if (sem.ok()) return sem;
+      }
+    }
     return get("/internal/brains/" + brain_id + "/memories?limit=25", user_id, "ai_runtime", !include_special);
   });
   auto f_docs = std::async(std::launch::async, [&] {

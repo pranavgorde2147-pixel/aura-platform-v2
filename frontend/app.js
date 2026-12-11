@@ -537,6 +537,43 @@ $('btn-vault-backup').onclick = async () => {
   toast(`SQLite backup created: ${data.backup_file}`);
 };
 
+if ($('btn-e2ee-backup')) {
+  $('btn-e2ee-backup').onclick = async () => {
+    const passphrase = $('e2ee-pass').value;
+    if (!passphrase || passphrase.length < 6) { toast('Enter a passphrase (min 6 chars)', true); return; }
+    try {
+      const data = await api('/api/brain/backup/encrypted', {
+        method: 'POST',
+        body: JSON.stringify({ passphrase }),
+      });
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = data.backup_file || 'brain_e2ee.aurabak';
+      a.click();
+      toast(`E2EE Backup downloaded (${data.size_bytes} bytes, AES-256-GCM)`);
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+if ($('btn-e2ee-restore')) {
+  $('btn-e2ee-restore').onclick = async () => {
+    const passphrase = $('e2ee-pass').value;
+    const file = $('e2ee-file').files[0];
+    if (!passphrase || passphrase.length < 6 || !file) { toast('Provide passphrase & .aurabak file', true); return; }
+    try {
+      const raw = JSON.parse(await file.text());
+      const res = await api('/api/brain/restore/encrypted', {
+        method: 'POST',
+        body: JSON.stringify({ passphrase, encrypted_payload: raw.encrypted_payload || '' }),
+      });
+      toast(`Brain restored (${res.size_bytes} bytes)! Reloading...`);
+      await Promise.all([loadMemories(), loadPreferences(), loadAppRecords()]);
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
 // Applications
 $('app-record-form').onsubmit = async (e) => {
   e.preventDefault();

@@ -184,3 +184,11 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(id DESC);
+
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+  memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+  dims INTEGER NOT NULL DEFAULT 128,
+  embedding_hex TEXT NOT NULL,
+  model TEXT NOT NULL DEFAULT 'aura-vec-128d',
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);

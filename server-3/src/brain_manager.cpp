@@ -1,6 +1,8 @@
 #include "server3/brain_manager.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <sstream>
 
@@ -1933,6 +1935,231 @@ OpOutcome BrainManager::record_ai_operation(const std::string& brain_id,
       op_record.value("status", "success"),
       "ai_runtime");
   return make_success({{"ai_operation_id", id}});
+}
+
+namespace {
+constexpr int kEmbDims = 128;
+
+std::vector<float> compute_embedding_vec(const std::string& text) {
+  std::vector<float> vec(kEmbDims, 0.0f);
+  std::string lower;
+  lower.reserve(text.size());
+  for (unsigned char c : text) {
+    lower.push_back(std::isalnum(c) ? static_cast<char>(std::tolower(c)) : ' ');
+  }
+  auto add_feature = [&](const std::string& tok, float weight) {
+    uint32_t h = 2166136261u;
+    for (unsigned char c : tok) {
+      h ^= c;
+      h *= 16777619u;
+    }
+    vec[h % kEmbDims] += weight;
+  };
+  std::istringstream iss(lower);
+  std::string word;
+  while (iss >> word) {
+    if (word.size() < 2) continue;
+    add_feature("w:" + word, 2.0f);
+    for (size_t i = 0; i + 3 <= word.size(); ++i) {
+      add_feature("g:" + word.substr(i, 3), 0.7f);
+    }
+  }
+  float norm = 0.0f;
+  for (float v : vec) norm += v * v;
+  norm = std::sqrt(norm);
+  if (norm > 1e-6f) {
+    for (float& v : vec) v /= norm;
+  }
+  return vec;
+}
+
+std::string vec_to_hex(const std::vector<float>& vec) {
+  static const char* kHex = "0123456789abcdef";
+  const auto* bytes = reinterpret_cast<const unsigned char*>(vec.data());
+  size_t len = vec.size() * sizeof(float);
+  std::string out;
+  out.reserve(len * 2);
+  for (size_t i = 0; i < len; ++i) {
+    out.push_back(kHex[(bytes[i] >> 4) & 0xF]);
+    out.push_back(kHex[bytes[i] & 0xF]);
+  }
+  return out;
+}
+
+std::vector<float> hex_to_vec(const std::string& hex) {
+  std::vector<float> vec(kEmbDims, 0.0f);
+  size_t expected = kEmbDims * sizeof(float) * 2;
+  if (hex.size() != expected) return vec;
+  auto* bytes = reinterpret_cast<unsigned char*>(vec.data());
+  auto nib = [](char c) -> unsigned char {
+    if (c >= '0' && c <= '9') return static_cast<unsigned char>(c - '0');
+    if (c >= 'a' && c <= 'f') return static_cast<unsigned char>(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return static_cast<unsigned char>(c - 'A' + 10);
+    return 0;
+  };
+  for (size_t i = 0; i < kEmbDims * sizeof(float); ++i) {
+    bytes[i] = static_cast<unsigned char>((nib(hex[2 * i]) << 4) | nib(hex[2 * i + 1]));
+  }
+  return vec;
+}
+
+void ensure_embeddings_table(BrainDb& db) {
+  db.execute(
+      "CREATE TABLE IF NOT EXISTS memory_embeddings ("
+      "memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,"
+      "dims INTEGER NOT NULL DEFAULT 128,"
+      "embedding_hex TEXT NOT NULL,"
+      "model TEXT NOT NULL DEFAULT 'aura-vec-128d',"
+      "updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')));");
+}
+}  // namespace
+
+OpOutcome BrainManager::semantic_search_memories(const std::string& brain_id,
+                                                  const std::string& user_id,
+                                                  const std::string& query_text,
+                                                  int limit,
+                                                  bool exclude_special) {
+  std::lock_guard<std::mutex> lock(mutex_for_brain(brain_id));
+  BrainDb db(brain_db_path(brain_id).string());
+  auto auth = open_verified_brain(brain_id, user_id, db);
+  if (!auth.ok) return auth;
+
+  ensure_embeddings_table(db);
+
+  // Backfill any unindexed active memories
+  auto missing = db.query(
+      "SELECT id, title, content FROM memories WHERE is_deleted = 0 AND id NOT IN (SELECT memory_id FROM memory_embeddings);");
+  if (missing.ok) {
+    for (const auto& r : missing.rows) {
+      long long mid = r.value("id", 0LL);
+      if (mid <= 0) continue;
+      auto vec = compute_embedding_vec(r.value("title", "") + " " + r.value("content", ""));
+      db.execute(
+          "INSERT OR REPLACE INTO memory_embeddings(memory_id, dims, embedding_hex, model) VALUES (?, ?, ?, 'aura-vec-128d');",
+          {mid, kEmbDims, vec_to_hex(vec)});
+    }
+  }
+
+  auto q_vec = compute_embedding_vec(query_text);
+  std::string sql =
+      "SELECT m.*, c.name AS category, e.embedding_hex "
+      "FROM memories m "
+      "JOIN memory_categories c ON c.id = m.category_id "
+      "JOIN memory_embeddings e ON e.memory_id = m.id "
+      "WHERE m.is_deleted = 0 ";
+  if (exclude_special) sql += "AND lower(c.name) != 'specialvault' ";
+  sql += ";";
+  auto all = db.query(sql);
+  if (!all.ok) return make_fail(500, "SEMANTIC_SEARCH_FAILED", all.error);
+
+  struct Scored {
+    double score;
+    nlohmann::json row;
+  };
+  std::vector<Scored> scored;
+  scored.reserve(all.rows.size());
+  for (auto row : all.rows) {
+    std::string hex = row.value("embedding_hex", "");
+    row.erase("embedding_hex");
+    auto v = hex_to_vec(hex);
+    double dot = 0.0;
+    for (int i = 0; i < kEmbDims; ++i) dot += static_cast<double>(q_vec[i]) * static_cast<double>(v[i]);
+    row["similarity"] = dot;
+    scored.push_back({dot, std::move(row)});
+  }
+  std::sort(scored.begin(), scored.end(), [](const Scored& a, const Scored& b) { return a.score > b.score; });
+
+  int cap = std::max(1, std::min(100, limit));
+  nlohmann::json out = nlohmann::json::array();
+  for (size_t i = 0; i < scored.size() && static_cast<int>(i) < cap; ++i) {
+    out.push_back(std::move(scored[i].row));
+  }
+  return make_success({{"memories", out}, {"indexed_count", scored.size()}, {"engine", "aura-vec-128d"}});
+}
+
+OpOutcome BrainManager::create_encrypted_backup(const std::string& brain_id,
+                                                  const std::string& user_id,
+                                                  const std::string& passphrase) {
+  if (passphrase.size() < 6) {
+    return make_fail(400, "WEAK_PASSPHRASE", "Passphrase must be at least 6 characters");
+  }
+  std::lock_guard<std::mutex> lock(mutex_for_brain(brain_id));
+  BrainDb db(brain_db_path(brain_id).string());
+  auto auth = open_verified_brain(brain_id, user_id, db);
+  if (!auth.ok) return auth;
+
+  std::string tmp_name = "tmp_e2ee_" + crypto::random_hex(6) + ".db";
+  auto tmp_dest = validator::safe_join_under_root(brain_dir(brain_id), "backups/" + tmp_name);
+  if (!tmp_dest) return make_fail(500, "BACKUP_PATH_INVALID", "Invalid temp backup path");
+
+  std::string err;
+  if (!db.backup_to(tmp_dest->string(), &err)) {
+    return make_fail(500, "BACKUP_FAILED", err);
+  }
+  std::ifstream ifs(tmp_dest->string(), std::ios::binary);
+  std::string raw_bytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+  std::error_code ec;
+  std::filesystem::remove(*tmp_dest, ec);
+
+  std::string b64 = crypto::base64_encode(reinterpret_cast<const unsigned char*>(raw_bytes.data()), raw_bytes.size());
+  std::string key = crypto::sha256_hex(passphrase + ":" + brain_id);
+  std::string cipher = crypto::encrypt_aes256_gcm(b64, key);
+  std::string digest = crypto::sha256_hex(raw_bytes);
+
+  std::string bak_name = "brain_e2ee_" + crypto::random_hex(4) + ".aurabak";
+  auto bak_dest = validator::safe_join_under_root(brain_dir(brain_id), "backups/" + bak_name);
+  if (bak_dest) {
+    nlohmann::json env = {
+        {"format", "aura-e2ee-v1"},
+        {"brain_id", brain_id},
+        {"sha256", digest},
+        {"size_bytes", raw_bytes.size()},
+        {"encrypted_payload", cipher},
+    };
+    std::ofstream ofs(bak_dest->string(), std::ios::binary);
+    ofs << env.dump();
+  }
+  return make_success({
+      {"format", "aura-e2ee-v1"},
+      {"backup_file", bak_name},
+      {"sha256", digest},
+      {"size_bytes", raw_bytes.size()},
+      {"encrypted_payload", cipher},
+  });
+}
+
+OpOutcome BrainManager::restore_encrypted_backup(const std::string& brain_id,
+                                                   const std::string& user_id,
+                                                   const std::string& passphrase,
+                                                   const std::string& encrypted_payload) {
+  if (passphrase.size() < 6 || encrypted_payload.empty()) {
+    return make_fail(400, "INVALID_INPUT", "passphrase and encrypted_payload are required");
+  }
+  std::string key = crypto::sha256_hex(passphrase + ":" + brain_id);
+  auto dec_b64 = crypto::decrypt_aes256_gcm(encrypted_payload, key);
+  if (!dec_b64) {
+    return make_fail(400, "INVALID_PASSPHRASE", "Decryption failed: wrong passphrase or corrupted backup");
+  }
+  auto raw_bytes = crypto::base64_decode(*dec_b64);
+  if (!raw_bytes || raw_bytes->size() < 16 || raw_bytes->rfind("SQLite format 3", 0) != 0) {
+    return make_fail(400, "CORRUPT_BACKUP", "Decrypted payload is not a valid SQLite brain database");
+  }
+
+  std::lock_guard<std::mutex> lock(mutex_for_brain(brain_id));
+  auto target = brain_db_path(brain_id);
+  auto tmp = target;
+  tmp += ".restore_tmp";
+  {
+    std::ofstream ofs(tmp, std::ios::binary);
+    ofs.write(raw_bytes->data(), static_cast<std::streamsize>(raw_bytes->size()));
+  }
+  std::error_code ec;
+  std::filesystem::rename(tmp, target, ec);
+  if (ec) {
+    std::filesystem::remove(tmp, ec);
+    return make_fail(500, "RESTORE_FAILED", "Failed to replace brain.db");
+  }
+  return make_success({{"restored", true}, {"size_bytes", raw_bytes->size()}});
 }
 
 }  // namespace aura::server3

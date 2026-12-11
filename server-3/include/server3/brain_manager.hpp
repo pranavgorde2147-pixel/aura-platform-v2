@@ -76,6 +76,11 @@ class BrainManager {
                           const std::string& source_app,
                           const std::string& actor);
   OpOutcome list_relationships(const std::string& brain_id, const std::string& user_id);
+  OpOutcome semantic_search_memories(const std::string& brain_id,
+                                     const std::string& user_id,
+                                     const std::string& query_text,
+                                     int limit = 15,
+                                     bool exclude_special = false);
 
   // Preferences
   OpOutcome list_preferences(const std::string& brain_id, const std::string& user_id);
@@ -175,6 +180,13 @@ class BrainManager {
                          const nlohmann::json& bundle,
                          const std::string& actor);
   OpOutcome create_backup(const std::string& brain_id, const std::string& user_id);
+  OpOutcome create_encrypted_backup(const std::string& brain_id,
+                                    const std::string& user_id,
+                                    const std::string& passphrase);
+  OpOutcome restore_encrypted_backup(const std::string& brain_id,
+                                     const std::string& user_id,
+                                     const std::string& passphrase,
+                                     const std::string& encrypted_payload);
 
   // Record an AI operation (e.g. SELECT or failed operation) cleanly
   OpOutcome record_ai_operation(const std::string& brain_id,
