@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AURA Core</string>
+    <string name="artemis_service_desc">AURA Artemis Phone Controller lets AURA open apps, type messages, play media, and automate tasks on your phone when you speak to AURA.</string>
+</resources>

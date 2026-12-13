@@ -1,7 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-        <queries>
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <package android:name="com.aura.core" />
         <package android:name="com.aura.diary" />
         <package android:name="com.aura.finance" />
@@ -11,6 +25,7 @@
         <package android:name="com.aura.study" />
         <package android:name="com.aura.travel" />
     </queries>
+
     <application
         android:allowBackup="true"
         android:label="AURA Core"
@@ -20,12 +35,13 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-                    <intent-filter>
+            <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
@@ -33,7 +49,26 @@
                 <data android:mimeType="application/*" />
             </intent-filter>
         </activity>
-            <receiver
+
+        <service
+            android:name=".ArtemisAccessibilityService"
+            android:exported="true"
+            android:label="AURA Artemis Phone Controller"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/artemis_accessibility" />
+        </service>
+
+        <service
+            android:name=".AuraWakeService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <receiver
             android:name=".AuraQuickWidgetProvider"
             android:exported="true">
             <intent-filter>
@@ -43,7 +78,8 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/aura_widget_info" />
         </receiver>
-            <provider
+
+        <provider
             android:name=".AuraSsoProvider"
             android:authorities="com.aura.core.sso"
             android:exported="true" />

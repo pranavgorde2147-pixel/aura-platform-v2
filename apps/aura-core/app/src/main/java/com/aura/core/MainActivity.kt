@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -73,7 +74,7 @@ data class CoreChatThread(
 )
 
 enum class CoreDestination {
-    CHAT, VAULT, ECOSYSTEM, MEMORIES, NOTEBOOKS, PRO_HUB, SETTINGS
+    CHAT, VAULT, ECOSYSTEM, MEMORIES, NOTEBOOKS, PRO_HUB, SIRI_HUB, SETTINGS
 }
 
 class MainActivity : ComponentActivity() {
@@ -82,24 +83,35 @@ class MainActivity : ComponentActivity() {
         val sharedText = if (intent?.action == android.content.Intent.ACTION_SEND) {
             intent?.getStringExtra(android.content.Intent.EXTRA_TEXT)
         } else null
+        val startInSiri = intent?.getBooleanExtra(AuraWakeService.EXTRA_SIRI_ACTIVE, false) == true
+        intent?.getStringArrayExtra(AuraWakeService.EXTRA_REQUEST_PERMISSIONS)?.let { perms ->
+            if (perms.isNotEmpty()) ActivityCompat.requestPermissions(this, perms, 901)
+        }
         val api = AuraApiClient(applicationContext)
         setContent {
             AuraTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = AuraColors.Bg) {
-                    AuraCoreApp(api, sharedText)
+                    AuraCoreApp(api, sharedText, startInSiri)
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.getStringArrayExtra(AuraWakeService.EXTRA_REQUEST_PERMISSIONS)?.let { perms ->
+            if (perms.isNotEmpty()) ActivityCompat.requestPermissions(this, perms, 901)
         }
     }
 }
 
 @Composable
-fun AuraCoreApp(api: AuraApiClient, initialSharedText: String? = null) {
+fun AuraCoreApp(api: AuraApiClient, initialSharedText: String? = null, startInSiri: Boolean = false) {
     var loggedIn by remember { mutableStateOf(!api.token.isNullOrBlank()) }
     if (!loggedIn) {
         ChatGptAuthScreen(api) { loggedIn = true }
     } else {
-        ChatGptMainShell(api, initialSharedText) {
+        ChatGptMainShell(api, initialSharedText, startInSiri) {
             api.logout()
             loggedIn = false
         }
@@ -326,12 +338,20 @@ fun ChatGptAuthScreen(api: AuraApiClient, onAuthenticated: () -> Unit) {
 }
 
 @Composable
-fun ChatGptMainShell(api: AuraApiClient, initialSharedText: String? = null, onLogout: () -> Unit) {
+fun ChatGptMainShell(api: AuraApiClient, initialSharedText: String? = null, startInSiri: Boolean = false, onLogout: () -> Unit) {
     val gson = remember { Gson() }
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
 
-    var destination by remember { mutableStateOf(if (!initialSharedText.isNullOrBlank()) CoreDestination.PRO_HUB else CoreDestination.CHAT) }
+    var destination by remember {
+        mutableStateOf(
+            when {
+                startInSiri -> CoreDestination.SIRI_HUB
+                !initialSharedText.isNullOrBlank() -> CoreDestination.PRO_HUB
+                else -> CoreDestination.CHAT
+            }
+        )
+    }
     var searchQuery by remember { mutableStateOf("") }
     var wholeVaultMode by remember { mutableStateOf(true) }
     var activeModelLabel by remember { mutableStateOf("AURA 4o") }
@@ -421,6 +441,7 @@ fun ChatGptMainShell(api: AuraApiClient, initialSharedText: String? = null, onLo
                 onOpenDrawer = { scope.launch { drawerState.open() } },
                 onNewChat = { startNewChat() },
                 onOpenVault = { destination = CoreDestination.VAULT },
+                onOpenSiri = { destination = CoreDestination.SIRI_HUB },
                 onUpdateThread = { updatedThread ->
                     val nextList = threads.map { if (it.id == updatedThread.id) updatedThread else it }
                     persistThreads(nextList)
@@ -449,12 +470,16 @@ fun ChatGptMainShell(api: AuraApiClient, initialSharedText: String? = null, onLo
                 sourceApp = "aura_core",
                 onBack = { destination = CoreDestination.CHAT }
             )
-            CoreDestination.PRO_HUB -> AuraProHubScreen(
+                        CoreDestination.PRO_HUB -> AuraProHubScreen(
                 baseUrl = api.baseUrl,
                 token = api.token ?: "",
                 sourceApp = "aura_core",
                 appLabel = "AURA Core",
                 sharedText = initialSharedText,
+                onBack = { destination = CoreDestination.CHAT }
+            )
+            CoreDestination.SIRI_HUB -> AuraSiriHubScreen(
+                api = api,
                 onBack = { destination = CoreDestination.CHAT }
             )
             CoreDestination.SETTINGS -> SettingsScreen(
@@ -539,6 +564,7 @@ fun ChatGptDrawer(
         DrawerActionRow(Icons.Default.Psychology, "Brain Memories", onClick = { onNavigate(CoreDestination.MEMORIES) })
         DrawerActionRow(Icons.Default.Book, "Notebooks & Offline OCR", onClick = { onNavigate(CoreDestination.NOTEBOOKS) })
         DrawerActionRow(Icons.Default.AutoAwesome, "AURA Pro Hub (Stream • Voice)", onClick = { onNavigate(CoreDestination.PRO_HUB) })
+        DrawerActionRow(Icons.Default.RecordVoiceOver, "Siri & Artemis Phone Control", onClick = { onNavigate(CoreDestination.SIRI_HUB) })
         DrawerActionRow(Icons.Default.Settings, "AI & Account Settings", onClick = { onNavigate(CoreDestination.SETTINGS) })
 
         HorizontalDivider(color = AuraColors.Border, modifier = Modifier.padding(vertical = 10.dp))
@@ -662,6 +688,7 @@ fun ChatGptChatScreen(
     onOpenDrawer: () -> Unit,
     onNewChat: () -> Unit,
     onOpenVault: () -> Unit,
+    onOpenSiri: () -> Unit,
     onUpdateThread: (CoreChatThread) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -802,8 +829,13 @@ fun ChatGptChatScreen(
                 }
             }
 
-            IconButton(onClick = onNewChat) {
-                Icon(Icons.Default.EditNote, contentDescription = "New chat", tint = AuraColors.Text)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onOpenSiri) {
+                    Icon(Icons.Default.RecordVoiceOver, contentDescription = "AURA Voice Assistant", tint = AuraColors.Mint)
+                }
+                IconButton(onClick = onNewChat) {
+                    Icon(Icons.Default.EditNote, contentDescription = "New chat", tint = AuraColors.Text)
+                }
             }
         }
 
